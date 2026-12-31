@@ -191,22 +191,24 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
 /**
  * One piece of work as it is saved. `round` counts the runs it has had, `attempt` the tries of
  * the current run. `handled` is the revision that needs no run any more. `again` says that it
- * came back during the run in a way that earns another one. `answered` says that the system
- * called it done while the run still worked. `stuck` work waits for a person or for the system.
- * `open` is the candidate's. `mark` is what `started` returned. `limitCheck` says that `lastRoundOver` has to be asked.
+ * came back during the run in a way that earns another one. `yielded` says that the run went on
+ * under another ID, to wait for its own subagents. `answered` says that the system called it
+ * done while the run still worked. `stuck` work waits for a person or for the system. `open` is
+ * the candidate's. `mark` is what `started` returned. `limitCheck` says that `lastRoundOver`
+ * has to be asked.
  *
  * @typedef {{
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
  *   status: "active" | "retry" | "stuck" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
- *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, handled?: string, startFailures?: number, notBefore?: number,
+ *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, yielded?: boolean, handled?: string, startFailures?: number, notBefore?: number,
  *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number, open?: boolean,
  * }} Item
  */
 
 /**
- * A limit or failure to announce. `watch` is the feed it is about, for a problem with one. `note` is for the adapter's second place. `sent` and `noted`
- * say where it has arrived.
+ * A limit or failure to announce. `watch` is the feed it is about, for a problem with one.
+ * `note` is for the adapter's second place. `sent` and `noted` say where it has arrived.
  * @typedef {{ text: string, log?: string, reportTo?: ReportTo, note?: Record<string, any>, watch?: string }} NewNotice
  * @typedef {NewNotice & { at: number, seenAt: number, tries: number, nextTry: number, sent: boolean, noted?: boolean }} Notice
  */
@@ -243,6 +245,8 @@ const STILL_RUNNING_FACTOR = 3;
  * its run has ended counts as not done.
  */
 const SETTLE_MS = 2 * MINUTE;
+/** How long a session is asked about a run from before a restart, while the host cannot say yet. A host takes seconds to start. */
+const ASK_SESSION_MS = 5 * MINUTE;
 
 /** @param {number} ms */
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -306,7 +310,8 @@ function assertState(state, adapter) {
  *   send: (message: { channel: string, target: string, text: string, threadId?: string }) => Promise<{ messageId: string }>,
  *   sessionKeyFor: (reportTo: { channel: string, id: string }, messageId: string) => string,
  *   startRun: (run: { sessionKey: string, message: string, idempotencyKey: string }) => Promise<{ runId?: string }>,
- *   checkRun: (run: { runId: string, sessionKey: string }) => Promise<"running" | "ok" | "error" | "unknown">,
+ *   checkRun: (run: { runId: string, sessionKey: string }) => Promise<"running" | "yielded" | "ok" | "error" | "unknown">,
+ *   endedWell?: (run: { runId: string, sessionKey: string }) => Promise<boolean>,
  *   health: { failure(err: Error): void, ok(): void },
  *   logger: Logger,
  *   now?: () => number,
@@ -314,7 +319,9 @@ function assertState(state, adapter) {
  *   hostStartedAt?: number,
  *   settleMs?: number,
  * }} deps `id` is the plugin's ID. It starts every log line and names every run. `hostStartedAt` is
- *   when the process started that carries the runs. A run from before that is over
+ *   when the process started that carries the runs. A run from before that is over, and the host
+ *   has forgotten how it ended. `endedWell` asks the run's session instead, and throws while it
+ *   cannot say. `checkRun` answers "yielded" for a run that goes on under another ID
  */
 export function createEngine(deps) {
   /** @typedef {import("./rules.js").Rule<F>} R */
@@ -357,6 +364,8 @@ export function createEngine(deps) {
   const startProblems = new Map();
   /** Rules that are refused at the moment. They keep their place until they are repaired or removed. @type {Set<string>} */
   let refused = new Set();
+  /** Since when the session of a run from before a restart is asked without an answer, by key. @type {Map<string, number>} */
+  const asking = new Map();
   let lastHealth = "";
   let lastLoadError = "";
 
@@ -652,8 +661,6 @@ export function createEngine(deps) {
   async function lookAtRun(item) {
     const timeout = settings.jobTimeoutSeconds * 1000;
     const age = now() - (item.startedAt ?? now());
-    // A restart of the host ends every run in it, and OpenClaw does not take up one that a
-    // plugin started. It answers for such a run as for one that still works.
     const cutOff = (item.startedAt ?? 0) < hostStartedAt;
     /** @type {"ok" | "error" | undefined} */ let outcome;
     if (!(item.runId && item.sessionKey)) {
@@ -661,17 +668,50 @@ export function createEngine(deps) {
       if (age >= timeout || cutOff) outcome = "error";
     } else {
       let status = await deps.checkRun({ runId: item.runId, sessionKey: item.sessionKey }).catch(() => /** @type {const} */ ("unknown"));
+      if (status === "yielded") {
+        item.yielded = true; // saved, because a restart forgets under which ID it went on
+        status = "running";
+      }
       if (status === "running" && age >= timeout * STILL_RUNNING_FACTOR) status = "error";
       if (status === "unknown" && age >= timeout) status = "error";
       if (status !== "ok" && cutOff) {
-        status = "error";
-        logger.info(`${item.rule} ${item.label} was cut off by a restart`);
+        const ended = await beforeRestart({ ...item, runId: item.runId, sessionKey: item.sessionKey });
+        if (ended === undefined) return;
+        status = ended;
       }
       if (status === "ok" || status === "error") outcome = status;
     }
     if (!outcome) return;
     item.outcome = outcome;
     item.endedAt = now();
+  }
+
+  /**
+   * How a run from before a restart of the host ended. A restart ends every run in it, and
+   * OpenClaw does not take up one that a plugin started. It answers for such a run as for one
+   * that still works, also when the run had ended well: a restart waits for running work and
+   * follows within a second of its end, sooner than the next pass. The run's session still
+   * knows. Undefined means that it cannot be asked yet.
+   *
+   * A run that went on under another ID is not asked about: its session shows how the first
+   * part ended, not the whole. It counts as cut off.
+   * @param {Item & { runId: string, sessionKey: string }} item @returns {Promise<"ok" | "error" | undefined>}
+   */
+  async function beforeRestart(item) {
+    let well = false;
+    if (deps.endedWell && !item.yielded) {
+      try {
+        well = await deps.endedWell({ runId: item.runId, sessionKey: item.sessionKey });
+      } catch {
+        // The host is still starting. That has an end, or the run would hold its slot for good.
+        const since = asking.get(item.key) ?? now();
+        asking.set(item.key, since);
+        if (now() - since < ASK_SESSION_MS) return undefined;
+      }
+    }
+    asking.delete(item.key);
+    logger.info(`${item.rule} ${item.label} ${well ? "had ended well before a restart" : "was cut off by a restart"}`);
+    return well ? "ok" : "error";
   }
 
   /** @param {Map<string, R>} ruleByName */
@@ -873,7 +913,7 @@ export function createEngine(deps) {
       await save();
       return;
     }
-    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce", "again", "answered"])) delete next[part];
+    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce", "again", "answered", "yielded"])) delete next[part];
     resolve(`start:${candidate.key}:`);
     Object.assign(next, { status: "active", round, attempt, startedAt: now(), runId: started.runId, sessionKey });
     state.days.runs[rule.name] = runsToday(rule.name) + 1;

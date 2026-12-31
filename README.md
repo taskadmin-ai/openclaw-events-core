@@ -42,7 +42,7 @@ That is all for a system where work ends with its run. The other parts are optio
 | Part | For |
 |---|---|
 | `feeds(rules)`, `covers(rule, item)` | Several rules that share one question, a rule that asks several, or a question with its own pace. In place of `watchId` and `poll` |
-| `standing(item, context)` | Work that ends when the system says so, whatever the run did |
+| `standing(item, usual)` | Correcting what the engine makes of `open` work, which ends when it is no longer listed and not when its run ends |
 | `stillWanted(item)` | A retry that may have nothing left to do |
 | `rank(candidate, item)`, `lane(event)` | An order of its own, and events that share one slot |
 | `newThread(candidate, thread)` | A new opening message for work that has a thread |

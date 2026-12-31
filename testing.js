@@ -23,11 +23,13 @@ export function testHost({ id = "test-events", rules, parse, settings, createAda
   const h = {
     clock: T0, rules, settings,
     sent: /** @type {any[]} */ ([]), started: /** @type {any[]} */ ([]),
-    runs: /** @type {Record<string, "running" | "ok" | "error" | "unknown">} */ ({}),
-    saved: /** @type {string | undefined} */ (undefined), onSave: /** @type {(() => void) | undefined} */ (undefined), /** The state from before an upgrade. */ kept: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
+    runs: /** @type {Record<string, "running" | "yielded" | "ok" | "error" | "unknown">} */ ({}),
+    saved: /** @type {string | undefined} */ (undefined), /** The state from before an upgrade. */ kept: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
     failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined), noRules: false,
     engine: /** @type {ReturnType<typeof createEngine<F>>} */ (/** @type {unknown} */ (undefined)),
     hostStartedAt: 0,
+    /** What the session of each run says about its end, once a restart has made the host forget the run. */
+    sessions: /** @type {Record<string, "stop" | "aborted">} */ ({}), sessionDown: false, askSession: true,
     boot() {
       const now = () => h.clock;
       lastRules = undefined;
@@ -39,7 +41,7 @@ export function testHost({ id = "test-events", rules, parse, settings, createAda
           lastRules = h.rules;
           return { ...parse(h.rules), changed, ...(h.unreadable ? { unreadable: h.unreadable } : {}) };
         } },
-        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); h.onSave?.(); }, keep: async () => { h.kept = h.saved; } },
+        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); }, keep: async () => { h.kept = h.saved; } },
         send: async (m) => {
           if (h.sendDown) throw new Error("chat is down");
           h.sent.push(m);
@@ -55,14 +57,22 @@ export function testHost({ id = "test-events", rules, parse, settings, createAda
           return { runId };
         },
         checkRun: async ({ runId }) => h.runs[runId] ?? "unknown",
+        ...(h.askSession ? { endedWell: async (/** @type {{ runId: string }} */ { runId }) => {
+          if (h.sessionDown) throw new Error("the host is still starting");
+          return h.sessions[runId] === "stop";
+        } } : {}),
         health: { failure: (e) => { h.failures.push(e.message); }, ok: () => { h.failures.push("ok"); } },
       });
     },
-    /** The Gateway restarts: every run in it is gone, and nobody can say how it went. */
+    /** The Gateway restarts: every run in it is gone, and the host has forgotten how each of them went. */
     restart() {
       h.clock += 1000; // it takes a moment
       h.hostStartedAt = h.clock;
-      for (const id of Object.keys(h.runs)) h.runs[id] = "running"; // what OpenClaw answers for a run it no longer has
+      for (const id of Object.keys(h.runs)) {
+        // The session keeps how each run ended. The host answers "running" for a run it no longer has.
+        h.sessions[id] ??= h.runs[id] === "ok" ? "stop" : "aborted";
+        h.runs[id] = "running";
+      }
       h.boot();
     },
     async tick(ms = 61_000) {

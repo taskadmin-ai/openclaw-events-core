@@ -143,10 +143,9 @@ test("a retry waits for news from the system, and ends when nothing is left to d
 
 test("a mark is made once, kept over a retry, and taken off when the work is over", async () => {
   const seen = [];
-  const savedMarks = [];
   let refuse = false;
   const h = desk({ parts: {
-    started: async (item) => { seen.push(`on ${item.label}`); h.onSave = () => { if (JSON.parse(h.saved).items["request:1"].mark) { savedMarks[0] ??= h.sent.length === 1 && status(h, 2) === undefined; } }; return { id: 7 }; },
+    started: async (item) => { seen.push(`on ${item.label}`); return { id: 7 }; },
     ended: async (item, mark) => { seen.push(`off ${item.label} ${mark.id}`); if (refuse) throw new SourceError("busy", { status: 502 }); },
   } });
   h.desk.listed = [1];
@@ -154,7 +153,6 @@ test("a mark is made once, kept over a retry, and taken off when the work is ove
   h.end("error");
   await h.tick();
   assert.deepEqual(seen, ["on D-1"]);
-  assert.deepEqual(savedMarks, [true], "saved right away, or a stop would leave it up for good");
   refuse = true;
   h.end();
   await h.tick();
@@ -166,6 +164,16 @@ test("a mark is made once, kept over a retry, and taken off when the work is ove
   await h.tick();
   await h.tick();
   assert.deepEqual(seen.slice(2), ["off D-1 7"]);
+});
+
+test("a mark is saved before anything else starts, or a stop would leave it up for good", async () => {
+  const h = desk({ settings: { maxInFlight: 2 }, parts: { started: async () => ({ id: 7 }) } });
+  h.desk.listed = [1, 2];
+  let saved;
+  h.started.push = (r) => { saved = JSON.parse(h.saved).items["request:1"]?.mark; return Array.prototype.push.call(h.started, r); };
+  await h.tick();
+  assert.equal(h.started.length, 2);
+  assert.deepEqual(saved, { id: 7 }, "in the file when the second run starts");
 });
 
 test("a mark that cannot be made does not stop the run", async () => {
