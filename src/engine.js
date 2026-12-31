@@ -615,15 +615,23 @@ export function createEngine(deps) {
   /**
    * After a change: forget what no rule watches any more, so a rule that returns starts afresh.
    * A rule that is only refused keeps its place. Repaired, it goes on where it was.
+   * @param {R[]} rules
    */
-  function pruneWatches() {
+  function pruneWatches(rules) {
     const ids = new Set(feeds?.map((feed) => feed.id));
     for (const id of Object.keys(state.watches)) {
       if (ids.has(id) || refused.has(state.watches[id]?.rule ?? "")) continue;
       delete state.watches[id];
       resolveWatch(id);
     }
-    resolve("aside:"); // said again when it is still so
+    // A notice for work that was set aside goes with its rule, and with nothing else. The first
+    // pass of a process finds the rules changed as well, so forgetting all of them here would
+    // have each one said again after every restart.
+    const names = new Set(rules.map((rule) => rule.name));
+    for (const id of Object.keys(state.notices)) {
+      const rule = /^aside:([^:]+):/.exec(id)?.[1];
+      if (rule !== undefined && !names.has(rule) && !refused.has(rule)) delete state.notices[id];
+    }
   }
 
   // ---- finishing ----
@@ -1055,7 +1063,9 @@ export function createEngine(deps) {
       if (item.status === "done" && now() - Math.max(item.doneAt, item.seenAt ?? 0) > KEEP_MS) delete state.items[key];
     }
     for (const [id, n] of Object.entries(state.notices)) {
-      const lasting = /^(rule|rules|system|watch|daily|aside):/.test(id);
+      // A notice for work that was set aside is not among the lasting ones: it is seen again on
+      // every poll for as long as it is so, and forgotten a while after it was last so.
+      const lasting = /^(rule|rules|system|watch|daily):/.test(id);
       if (!lasting && n.sent && n.noted !== false && now() - n.seenAt > KEEP_MS) delete state.notices[id];
     }
   }
@@ -1083,7 +1093,7 @@ export function createEngine(deps) {
       // Rules that have not changed can still be new to this process, when the file cannot be
       // used on the first pass. Nothing is forgotten then.
       if (loaded.changed || !feeds) makeFeeds(loaded.rules);
-      if (loaded.changed) pruneWatches();
+      if (loaded.changed) pruneWatches(loaded.rules);
       const ruleByName = new Map(loaded.rules.map((r) => /** @type {[string, R]} */ ([r.name, r])));
       pass += 1;
       const t = now();

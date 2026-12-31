@@ -293,7 +293,38 @@ test("work that is set aside is not handled, and its problem is said once for it
   h.desk.listed = [];
   h.rules = file(DOORS.replace("Open it", "Paint it"));
   await h.tick();
-  assert.equal(Object.keys(h.engine.state.notices).length, 0, "and forgotten when the rules change");
+  assert.equal(Object.keys(h.engine.state.notices).length, 1, "kept over a change that leaves its rule in place");
+  h.rules = file(WINDOWS);
+  await h.tick();
+  assert.equal(Object.keys(h.engine.state.notices).length, 0, "and forgotten with its rule");
+});
+
+test("a problem with work that is set aside is not said again when the plugin is loaded anew", async () => {
+  // The first pass of a process finds the rules new, like after a change of them.
+  const h = desk({ parts: { confirm: async () => ({ aside: true, problem: { id: "x", reason: "`east` is closed.", next: "" } }) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  assert.equal(h.paused().length, 1);
+  for (let i = 0; i < 3; i += 1) { h.boot(); await h.tick(); await h.tick(); }
+  h.restart();
+  await h.tick(); await h.tick();
+  assert.equal(h.paused().length, 1);
+});
+
+test("a problem with work that is set aside is forgotten a month after it was last so", async () => {
+  let closed = true;
+  const h = desk({ parts: { confirm: async (c) => (closed ? { aside: true, problem: { id: "x", reason: "`east` is closed.", next: "" } } : c) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick(); await h.tick();
+  // For as long as it is so, it is neither forgotten nor said again.
+  for (let day = 0; day < 40; day += 1) await h.tick(24 * 3_600_000);
+  assert.deepEqual([h.paused().length, Object.keys(h.engine.state.notices).length], [1, 1]);
+  // The work is gone, and nothing passes for that part of the system that would clear it.
+  h.desk.listed = [];
+  for (let day = 0; day < 29; day += 1) await h.tick(24 * 3_600_000);
+  assert.equal(Object.keys(h.engine.state.notices).length, 1);
+  await h.tick(2 * 24 * 3_600_000);
+  assert.equal(Object.keys(h.engine.state.notices).length, 0);
 });
 
 test("an adapter can ask for a new thread, but never for the same occasion", async () => {
