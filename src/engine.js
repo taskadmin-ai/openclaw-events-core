@@ -18,12 +18,13 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * occasion: the same thing with a new revision is a new round. `label` and `url` are shown and
  * saved, so they hold nothing but IDs. `title` is outside text, for display only: it is
  * neither saved nor given to the agent. `at` is when it happened, and older work goes first.
+ * `bounced` says that the thing was away only for a moment before it came back.
  * `data` is the source's own, saved with the work and handed back to it.
  *
  * @template {object} F
  * @typedef {{
  *   key: string, event: string, rule: import("./rules.js").Rule<F>, revision: string,
- *   url: string, label: string, at: number, title?: string, data?: Record<string, any>,
+ *   url: string, label: string, at: number, bounced?: boolean, title?: string, data?: Record<string, any>,
  * }} Candidate
  */
 
@@ -81,7 +82,7 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
  *   status: "active" | "retry" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
- *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, handled?: string, startFailures?: number, notBefore?: number,
+ *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, handled?: string, startFailures?: number, notBefore?: number,
  * }} Item
  */
 
@@ -284,6 +285,35 @@ export function createEngine(deps) {
     return item !== undefined && item.status === "done" && (item.handled === revision || item.round >= settings.maxRounds);
   }
 
+  /**
+   * Whether a new revision belongs to the run that is going on, or that has just ended, and
+   * needs none of its own. It does when it happened before that run started, because the run
+   * already saw it. And it does when the thing was away for only a moment while the run was
+   * working: someone moved it by accident, or to and fro. What was away for longer may have
+   * changed, so that is new work, and it waits for the run to end.
+   * @param {Item | undefined} item @param {C} c
+   */
+  function sameWork(item, c) {
+    if (!item || item.startedAt === undefined || item.revision === c.revision) return false;
+    if (c.at <= item.startedAt) return true;
+    const working = item.status !== "done" || c.at < (item.endedAt ?? 0);
+    return working && c.bounced === true;
+  }
+
+  /** @param {Item} item @param {C} c */
+  async function absorb(item, c) {
+    const during = c.at > (item.startedAt ?? 0);
+    item.revision = c.revision;
+    item.openedFor = c.revision;
+    if (item.status === "done") item.handled = c.revision;
+    logger.info(`${item.rule} ${item.label} came back, which belongs to the run it has`);
+    await save();
+    // Said once for each run, or a person who wanted another run would wait for nothing.
+    if (!during || item.toldBounce || !item.thread) return;
+    item.toldBounce = true;
+    await say(item.thread, "It left and came back while I was on it. That does not start a second run. If you want one, do the same again when I'm done.", item.label);
+  }
+
   /** @param {R} rule */
   async function pollRule(rule) {
     const watchId = source.watchId(rule);
@@ -320,6 +350,7 @@ export function createEngine(deps) {
       const item = state.items[c.key];
       // The system still shows it, so its rounds and limits are kept. Stamped hourly at most.
       if (item && now() - (item.seenAt ?? 0) >= HOUR) item.seenAt = now();
+      if (item && sameWork(item, c)) await absorb(item, c);
       if (item?.status === "active" || item?.status === "retry") continue;
       if (item?.handled === c.revision) continue;
       if (item && item.round >= settings.maxRounds) {
@@ -429,16 +460,16 @@ export function createEngine(deps) {
     return Object.hasOwn(state.days.runs, rule) ? Number(state.days.runs[rule]) || 0 : 0;
   }
 
-  /** @param {Thread} thread @param {C} candidate @param {number} round */
-  async function followUp(thread, candidate, round) {
+  /** One line in a thread. The work does not depend on it. @param {Thread} thread @param {string} text @param {string} name */
+  async function say(thread, text, name) {
     const target = thread.channel === "discord" ? `channel:${thread.messageId}` : thread.target;
     try {
       await deps.send({
-        channel: thread.channel, target, text: source.followUpMessage(candidate, round),
+        channel: thread.channel, target, text,
         ...(thread.channel === "discord" ? {} : { threadId: thread.messageId }),
       });
     } catch (err) {
-      logger.warn(`could not post the follow-up for ${candidate.label}: ${errorText(err)}`);
+      logger.warn(`could not post in the thread of ${name}: ${errorText(err)}`);
     }
   }
 
@@ -491,7 +522,7 @@ export function createEngine(deps) {
     const next = { ...itemFor(candidate, item), thread, openedFor: candidate.revision };
     state.items[candidate.key] = next;
     await save();
-    if (tellThread) await followUp(thread, candidate, round);
+    if (tellThread) await say(thread, source.followUpMessage(candidate, round), candidate.label);
 
     const sessionKey = deps.sessionKeyFor({ channel: thread.channel, id: rule.reportTo.id }, thread.messageId);
     const message = handoff({ system, event: candidate.event, rule, label: candidate.label, facts: source.facts(candidate, { round, attempt }), thread, isNew });
@@ -514,7 +545,7 @@ export function createEngine(deps) {
       await save();
       return;
     }
-    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt"])) delete next[part];
+    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce"])) delete next[part];
     resolve(`start:${candidate.key}:`);
     Object.assign(next, { status: "active", round, attempt, startedAt: now(), runId: started.runId, sessionKey });
     state.days.runs[rule.name] = runsToday(rule.name) + 1;

@@ -62,6 +62,61 @@ test("a revision that arrives during the run waits for it to end", async () => {
   assert.equal(h.started.length, 2);
 });
 
+test("coming back for a moment during the run starts no second one, and that is said once", async () => {
+  const h = host(file(DOORS), { maxInFlight: 5 });
+  h.tracker.things = [door(1)];
+  await h.tick();
+  for (const rev of ["r2", "r3", "r4"]) {
+    h.tracker.things = [door(1, { rev, at: h.clock + 1, bounced: true })];
+    await h.tick();
+  }
+  h.end();
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  assert.equal(h.started.length, 1);
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[1].text, /That does not start a second run/);
+  assert.equal(h.sent[1].threadId, "m1");
+  h.tracker.things = [door(1, { rev: "r5", at: h.clock + 1, bounced: true })];
+  await h.tick();
+  assert.equal(h.started.length, 2, "after the run it is a request for another one");
+});
+
+test("what was away for longer during the run is looked at again when it ends", async () => {
+  const h = host(file(DOORS));
+  h.tracker.things = [door(1)];
+  await h.tick();
+  h.tracker.things = [door(1, { rev: "r2", at: h.clock + 1 })];
+  await h.tick();
+  h.end();
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 2);
+});
+
+test("what happened before the run started belongs to it", async () => {
+  const h = host(file(DOORS));
+  h.tracker.things = [door(1)];
+  await h.tick();
+  const { startedAt } = h.engine.state.items["doors:1"];
+  h.tracker.things = [door(1, { rev: "r2", at: startedAt - 1 })]; // seen only now
+  await h.tick();
+  h.end();
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  assert.deepEqual([h.started.length, h.sent.length], [1, 1]);
+});
+
+test("a retry after such a moment stays quiet and goes on", async () => {
+  const h = host(file(DOORS));
+  h.tracker.things = [door(1)];
+  await h.tick();
+  h.tracker.things = [door(1, { rev: "r2", at: h.clock + 1, bounced: true })];
+  await h.tick();
+  h.end("error");
+  await h.tick();
+  assert.match(h.started[1].message, /round 1, attempt 2/);
+  assert.equal(h.sent.length, 2, "the opening message and the note");
+});
+
 test("rounds stop at the limit, which is announced once", async () => {
   const h = host(file(DOORS), { maxRounds: 2 });
   for (const rev of ["r1", "r2", "r3"]) {
