@@ -1,7 +1,7 @@
 // The parts that talk to OpenClaw: sending, sessions, runs, and files.
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { errorText } from "./messages.js";
 
@@ -38,6 +38,14 @@ export function createStateStore(file) {
         // Starting over would repeat work and messages, so a damaged file stops the plugin.
         throw new Error(`the state file cannot be used (${errorText(err)}). Repair or remove ${file}`);
       }
+    },
+    /**
+     * Keeps the file as it is now next to itself, for the version that wrote it. An earlier copy
+     * is replaced: this is called when a state from before is taken over, so what is there now
+     * is the last one that version has written.
+     */
+    async keep() {
+      await copyFile(file, file.replace(/(\.json)?$/, ".before-upgrade$1"));
     },
     /** @param {unknown} state */
     async save(state) {

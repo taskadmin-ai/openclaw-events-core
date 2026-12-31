@@ -24,8 +24,8 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * to it.
  *
  * Four more, for systems where a revision does not say everything:
- * - `open`: it waits for as long as it is listed, whatever had a run before. For work that ends
- *   when the system says so, see `standing`. The revision then plays no part.
+ * - `open`: it waits for as long as it is listed, and is done when it is not. For work that ends
+ *   when the system says so, whatever the run did, see `standing`. The revision plays no part.
  * - `unsolved`: that it is still listed after its last round is reason enough to say that the
  *   limit is reached.
  * - `quiet`: it is there, and counts as seen, but there is nothing to do about it now.
@@ -72,6 +72,7 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *
  * `poll` returns all work that waits now. Work that is missing from the answer is no longer
  * waiting, so a list that could not be read in full has to throw. It may change `watch.data`.
+ * The key of a piece of work belongs to one feed. Two feeds must not list the same one.
  *
  * @template {object} F
  * @typedef {{
@@ -119,8 +120,11 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *   first, and then the oldest work.
  * - `lane` names a lane for an event. Of all work in one lane, only one runs at a time.
  * - `newThread` says that work gets a new opening message although it has a thread.
- * - `standing` is for work that ends when the system says so. Undefined means that the end of
- *   the run decides, as it does without this.
+ * - `standing` corrects what the engine makes of `open` work. The engine goes by the last poll
+ *   of the feed: listed is `open`, no longer listed is `done`, not polled in this pass is
+ *   `wait`, and a feed that fails is `unknown`. An adapter that knows better says so, for
+ *   example when its list was longer than what it could read. For other work the engine passes
+ *   undefined, and undefined as the answer means that the end of the run decides.
  * - `stillWanted` is asked before a retry. When it says false there is nothing left to retry,
  *   and if it shows up again it is new.
  * - `settled` hears that a piece of work needs no run any more, and may note that in the feed's
@@ -128,13 +132,15 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * - `started` hears that a run has started. What it returns is kept and given to `ended` once
  *   the work is over, not between two tries. When `ended` throws, it is asked again in a minute.
  * - `lastRoundOver` is asked after the last round that the limit allows. True has the limit
- *   announced at once and not only when the thing comes back. Undefined is asked again.
+ *   announced at once and not only when the thing comes back. Undefined is asked again in a
+ *   minute, and so is an answer that throws.
  * - `words` replaces what is said when work on something stops.
  * - `note` makes a second notice for another place than the channel, and `deliver` takes it
  *   there. It throws to be asked again later. `isNote` recognizes a saved one.
  * - `isData` checks what was saved with a piece of work.
  * - `upgrade` gets a saved state from before the plugin used this package, and turns it into
- *   one of this package's. It returns any other state as it is.
+ *   one of this package's. It returns any other state as it is. The file from before is kept
+ *   next to the new one, so that the version from before can be installed again.
  *
  * @template {object} F
  * @typedef {AdapterBase<F> & (
@@ -162,7 +168,7 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *   rank?(candidate: Candidate<F>, item: Readonly<Item> | undefined): number,
  *   lane?(event: string): string | undefined,
  *   newThread?(candidate: Candidate<F>, thread: { openedAt: number, now: number }): boolean,
- *   standing?(item: Readonly<Item>, context: { pass: number }): Standing | undefined,
+ *   standing?(item: Readonly<Item>, usual: Standing | undefined): Standing | undefined,
  *   stillWanted?(item: Readonly<Item>): boolean,
  *   settled?(item: Readonly<Item>, data: Record<string, any>): void,
  *   started?(item: Readonly<Item>): Promise<Record<string, any> | undefined>,
@@ -187,14 +193,14 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * the current run. `handled` is the revision that needs no run any more. `again` says that it
  * came back during the run in a way that earns another one. `answered` says that the system
  * called it done while the run still worked. `stuck` work waits for a person or for the system.
- * `mark` is what `started` returned. `limitCheck` says that `lastRoundOver` has to be asked.
+ * `open` is the candidate's. `mark` is what `started` returned. `limitCheck` says that `lastRoundOver` has to be asked.
  *
  * @typedef {{
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
  *   status: "active" | "retry" | "stuck" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
  *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, handled?: string, startFailures?: number, notBefore?: number,
- *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number,
+ *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number, open?: boolean,
  * }} Item
  */
 
@@ -296,7 +302,7 @@ function assertState(state, adapter) {
  *   adapter: Adapter<F>,
  *   settings: Pick<import("./settings.js").CommonSettings, "maxInFlight" | "maxRunsPerRulePerDay" | "maxAttempts" | "pollSeconds" | "jobTimeoutSeconds"> & { maxRounds: number | ((event: string) => number) },
  *   rulesStore: { refresh(): Promise<LoadedRules<F>> },
- *   store: { load(): Promise<Partial<State>>, save(state: State): Promise<void> },
+ *   store: { load(): Promise<Partial<State>>, save(state: State): Promise<void>, keep?(): Promise<void> },
  *   send: (message: { channel: string, target: string, text: string, threadId?: string }) => Promise<{ messageId: string }>,
  *   sessionKeyFor: (reportTo: { channel: string, id: string }, messageId: string) => string,
  *   startRun: (run: { sessionKey: string, message: string, idempotencyKey: string }) => Promise<{ runId?: string }>,
@@ -337,6 +343,8 @@ export function createEngine(deps) {
   const queue = new Map();
   /** All that the last good poll of each feed has found. @type {Map<string, Map<string, C>>} */
   const listed = new Map();
+  /** The pass of that poll. @type {Map<string, number>} */
+  const listedIn = new Map();
   /** When each feed is polled next. @type {Map<string, number>} */
   const nextPoll = new Map();
   /** The number of this pass. */
@@ -533,6 +541,7 @@ export function createEngine(deps) {
 
     const found = new Map(result.candidates.map((c) => /** @type {[string, C]} */ ([c.key, c])));
     listed.set(watchId, found);
+    listedIn.set(watchId, pass);
     for (const [key, c] of queue) if (c.feed === watchId && !found.has(key)) queue.delete(key);
     for (const c of found.values()) {
       const item = state.items[c.key];
@@ -578,24 +587,30 @@ export function createEngine(deps) {
     resolve("system:", new Set(groups.keys()));
   }
 
+  /** @param {R[]} rules */
+  function makeFeeds(rules) {
+    feeds = adapter.feeds ? adapter.feeds(rules)
+      : rules.map((rule) => ({ id: adapter.watchId(rule), rule, poll: (context) => adapter.poll(rule, context) }));
+    failing.clear();
+    queue.clear();
+    listed.clear();
+    listedIn.clear();
+    nextPoll.clear();
+    return feeds;
+  }
+
   /**
    * After a change: forget what no rule watches any more, so a rule that returns starts afresh.
    * A rule that is only refused keeps its place. Repaired, it goes on where it was.
-   * @param {R[]} rules
    */
-  function pruneWatches(rules) {
-    feeds = adapter.feeds ? adapter.feeds(rules)
-      : rules.map((rule) => ({ id: adapter.watchId(rule), rule, poll: (context) => adapter.poll(rule, context) }));
-    const ids = new Set(feeds.map((feed) => feed.id));
+  function pruneWatches() {
+    const ids = new Set(feeds?.map((feed) => feed.id));
     for (const id of Object.keys(state.watches)) {
       if (ids.has(id) || refused.has(state.watches[id]?.rule ?? "")) continue;
       delete state.watches[id];
       resolveWatch(id);
     }
-    failing.clear();
-    queue.clear();
-    listed.clear();
-    nextPoll.clear();
+    resolve("aside:"); // said again when it is still so
   }
 
   // ---- finishing ----
@@ -617,6 +632,14 @@ export function createEngine(deps) {
 
   /** What the last good poll says about an item, if it still lists it. @param {Item} item */
   const listing = (item) => listed.get(item.watchId)?.get(item.key);
+
+  /** How things stand with work that the system ends, or undefined when the end of its run decides. @param {Item} item @returns {Standing | undefined} */
+  function standingOf(item) {
+    /** @type {Standing | undefined} */ const usual = !item.open ? undefined
+      : listedIn.get(item.watchId) === pass ? (listing(item) ? "open" : "done")
+      : failing.has(item.watchId) ? "unknown" : "wait";
+    return adapter.standing ? adapter.standing(item, usual) : usual;
+  }
 
   /** The rule an item belongs to now, when it still looks for the same thing. @param {Item} item @param {Map<string, R>} ruleByName */
   function ruleOf(item, ruleByName) {
@@ -657,7 +680,7 @@ export function createEngine(deps) {
       if (stopping()) return;
       if (item.status !== "active") continue;
       if (item.outcome === undefined) await lookAtRun(item);
-      const standing = adapter.standing?.(item, { pass });
+      const standing = standingOf(item);
       // Remembered, because the thing can be back before the run has ended. That is then a new
       // round, and not work that failed.
       if (standing === "done") item.answered = true;
@@ -667,6 +690,11 @@ export function createEngine(deps) {
         continue;
       }
       if (item.outcome === undefined) continue;
+      // Done is done, whatever has become of its rule meanwhile.
+      if (standing === undefined && item.outcome === "ok") {
+        finish(item);
+        continue;
+      }
       const sinceEnd = now() - (item.endedAt ?? 0);
       const rule = ruleOf(item, ruleByName);
       if (!rule && refused.has(item.rule)) {
@@ -676,10 +704,6 @@ export function createEngine(deps) {
       if (!rule) {
         // Its rule is gone or looks for something else now, so there is nothing to retry or announce.
         finish(item, { gaveUp: true });
-        continue;
-      }
-      if (standing === undefined && item.outcome === "ok") {
-        finish(item);
         continue;
       }
       if (standing === "unknown") {
@@ -702,7 +726,7 @@ export function createEngine(deps) {
     // Stuck work is over once the system says so, or once its rule is gone.
     for (const item of Object.values(state.items)) {
       if (item.status !== "stuck") continue;
-      const standing = adapter.standing?.(item, { pass });
+      const standing = standingOf(item);
       const orphan = !ruleByName.has(item.rule) && !refused.has(item.rule);
       if (standing === "done" || (standing !== "open" && orphan)) finish(item, { gaveUp: true });
     }
@@ -715,7 +739,8 @@ export function createEngine(deps) {
       });
       if (item.limitCheck && (item.followUpAt ?? 0) <= now()) await followUp(item, "ask about the last round of", async () => {
         const over = await adapter.lastRoundOver?.(item);
-        if (over !== undefined) delete item.limitCheck;
+        if (over === undefined) item.followUpAt = now() + MINUTE;
+        else delete item.limitCheck;
         if (over) announceLimit(item, ruleByName.get(item.rule));
       });
     }
@@ -763,7 +788,7 @@ export function createEngine(deps) {
   const itemFor = (c, item) => ({
     status: "done", doneAt: now(), round: 0, attempt: 0, ...item,
     key: c.key, event: c.event, rule: c.rule.name, watchId: c.feed, reportTo: c.rule.reportTo,
-    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}),
+    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), ...(c.open ? { open: true } : {}),
   });
 
   /** @param {C & { feed: string }} found @returns {Promise<void>} */
@@ -858,7 +883,9 @@ export function createEngine(deps) {
     if (!adapter.started || next.mark) return;
     try {
       const mark = await adapter.started(next);
-      if (mark) next.mark = mark;
+      if (!mark) return;
+      next.mark = mark;
+      await save(); // or a stop right now would leave it up for good
     } catch (err) {
       logger.warn(`could not mark ${candidate.label} as started: ${errorText(err)}`);
     }
@@ -871,7 +898,7 @@ export function createEngine(deps) {
     // reach further than the rules do now.
     if (!rule && refused.has(item.rule)) return;
     if (!rule) return finish(item, { gaveUp: true });
-    const standing = adapter.standing?.(item, { pass });
+    const standing = standingOf(item);
     const known = listing(item);
     if (standing === "done") return finish(item);
     if (standing !== undefined && standing !== "open" && !known) return;
@@ -881,7 +908,7 @@ export function createEngine(deps) {
       return;
     }
     queue.set(item.key, {
-      ...known, key: item.key, event: item.event, rule, revision: item.revision, url: item.url, label: item.label, at: item.at, data: item.data, feed: item.watchId,
+      ...known, key: item.key, event: item.event, rule, revision: item.revision, url: item.url, label: item.label, at: item.at, data: item.data, open: item.open, feed: item.watchId,
     });
   }
 
@@ -978,8 +1005,10 @@ export function createEngine(deps) {
       if (state === undefined) {
         try {
           const saved = await deps.store.load();
-          const loaded = { ...emptyState(), ...(adapter.upgrade ? adapter.upgrade(saved) : saved) };
+          const mine = adapter.upgrade ? adapter.upgrade(saved) : saved;
+          const loaded = { ...emptyState(), ...mine };
           assertState(loaded, adapter);
+          if (mine !== saved) await deps.store.keep?.();
           state = loaded;
         } catch (err) {
           // Tried again on every pass, so a repair is picked up. Said once.
@@ -990,7 +1019,10 @@ export function createEngine(deps) {
       }
       const loaded = await deps.rulesStore.refresh();
       reportRules(loaded);
-      if (loaded.changed || !feeds) pruneWatches(loaded.rules);
+      // Rules that have not changed can still be new to this process, when the file cannot be
+      // used on the first pass. Nothing is forgotten then.
+      if (loaded.changed || !feeds) makeFeeds(loaded.rules);
+      if (loaded.changed) pruneWatches();
       const ruleByName = new Map(loaded.rules.map((r) => /** @type {[string, R]} */ ([r.name, r])));
       pass += 1;
       const t = now();

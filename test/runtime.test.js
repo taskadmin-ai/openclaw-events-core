@@ -106,6 +106,19 @@ test("the state file: missing is a fresh start, damaged stops", async () => {
   }
 });
 
+test("the state from before an upgrade is kept next to the new one, the last one that was written", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ec-state-"));
+  const path = join(dir, "state.json");
+  for (const old of ['{"version":1,"old":1}', '{"version":1,"old":2}']) { // upgraded, taken back, upgraded again
+    await writeFile(path, old);
+    const store = createStateStore(path);
+    await store.load();
+    await store.keep();
+    await store.save({ version: 1, items: {} });
+    assert.equal(await readFile(join(dir, "state.before-upgrade.json"), "utf8"), old);
+  }
+});
+
 test("stopping the loop never waits out the pause, also when a pass is running", async () => {
   // The Gateway gives a service five seconds to stop, and the pause between passes is five seconds.
   const timed = async (stopAfterMs) => {

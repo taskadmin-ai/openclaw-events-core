@@ -24,8 +24,8 @@ export function testHost({ id = "test-events", rules, parse, settings, createAda
     clock: T0, rules, settings,
     sent: /** @type {any[]} */ ([]), started: /** @type {any[]} */ ([]),
     runs: /** @type {Record<string, "running" | "ok" | "error" | "unknown">} */ ({}),
-    saved: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
-    failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined),
+    saved: /** @type {string | undefined} */ (undefined), onSave: /** @type {(() => void) | undefined} */ (undefined), /** The state from before an upgrade. */ kept: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
+    failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined), noRules: false,
     engine: /** @type {ReturnType<typeof createEngine<F>>} */ (/** @type {unknown} */ (undefined)),
     hostStartedAt: 0,
     boot() {
@@ -34,11 +34,12 @@ export function testHost({ id = "test-events", rules, parse, settings, createAda
       h.engine = createEngine({
         id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, adapter: createAdapter(now),
         rulesStore: { async refresh() {
+          if (h.noRules) return { rules: [], problems: [], changed: false, unreadable: "it cannot be read" };
           const changed = lastRules !== h.rules;
           lastRules = h.rules;
           return { ...parse(h.rules), changed, ...(h.unreadable ? { unreadable: h.unreadable } : {}) };
         } },
-        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); } },
+        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); h.onSave?.(); }, keep: async () => { h.kept = h.saved; } },
         send: async (m) => {
           if (h.sendDown) throw new Error("chat is down");
           h.sent.push(m);

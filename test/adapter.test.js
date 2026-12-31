@@ -9,7 +9,7 @@ import { DOORS, WINDOWS, file, parse } from "./helpers.js";
 
 /** `more` holds the optional parts, or replaces what is here. */
 function desk({ rules = file(DOORS), settings = {}, open = false, ...more } = {}) {
-  const d = { listed: [], pass: -1, down: false, marks: [], delivered: [], polls: 0 };
+  const d = { listed: [], down: false, marks: [], delivered: [], polls: 0 };
   const h = testHost({
     rules, parse,
     settings: { maxInFlight: 1, maxRunsPerRulePerDay: 100, maxAttempts: 2, maxRounds: 3, pollSeconds: 60, jobTimeoutSeconds: 3600, ...settings },
@@ -17,10 +17,9 @@ function desk({ rules = file(DOORS), settings = {}, open = false, ...more } = {}
       system: "Desk",
       feeds: (all) => [{
         id: "requests", rule: all[0],
-        async poll({ pass }) {
+        async poll() {
           d.polls += 1;
           if (d.down) throw new SourceError("down", { status: 502 });
-          d.pass = pass;
           return { candidates: d.listed.map((n) => ({
             key: `request:${n.id ?? n}`, event: n.event ?? all[0].event, rule: all.find((r) => r.name === n.rule) ?? all[0], revision: n.rev ?? "r", at: now(),
             url: `https://desk.example/${n.id ?? n}`, label: `D-${n.id ?? n}`, title: "A title", scope: n.scope, open, ...n.more,
@@ -37,14 +36,10 @@ function desk({ rules = file(DOORS), settings = {}, open = false, ...more } = {}
   });
   return Object.assign(h, { desk: d });
 }
-/** Done when the desk no longer lists it. */
-const byDesk = (d) => ({
-  standing: (item, { pass }) => (d.pass !== pass ? (d.down ? "unknown" : "wait") : d.listed.some((n) => `request:${n.id ?? n}` === item.key) ? "open" : "done"),
-});
 const status = (h, id) => h.engine.state.items[`request:${id}`]?.status;
 
 test("work that the system ends: a run that did not do it is tried again, then a person is told, and the system can still end it", async () => {
-  const h = desk({ open: true, parts: byDesk });
+  const h = desk({ open: true });
   h.desk.listed = [1];
   await h.tick();
   h.end();
@@ -67,7 +62,7 @@ test("work that the system ends: a run that did not do it is tried again, then a
 });
 
 test("work that the system ends during the run keeps its slot until the run is over, and can come back meanwhile", async () => {
-  const h = desk({ open: true, parts: byDesk });
+  const h = desk({ open: true });
   h.desk.listed = [1];
   await h.tick();
   h.desk.listed = [2];
@@ -87,7 +82,7 @@ test("work that the system ends during the run keeps its slot until the run is o
 });
 
 test("when the system never says whether it is done, a person is told and the slot is free", async () => {
-  const h = desk({ open: true, parts: byDesk });
+  const h = desk({ open: true });
   h.desk.listed = [1];
   await h.tick();
   h.desk.down = true;
@@ -99,8 +94,34 @@ test("when the system never says whether it is done, a person is told and the sl
   assert.ok(h.paused().some((t) => /Desk does not tell me whether the work is done/.test(t)));
 });
 
+test("an adapter corrects the engine where it knows better, and only there", async () => {
+  const cut = new Set();
+  const usual = [];
+  const h = desk({ open: true, parts: { standing: (item, known) => { usual.push(known); return known === "done" && cut.has(item.label) ? "unknown" : known; } } });
+  h.desk.listed = [1];
+  await h.tick();
+  cut.add("D-1"); // the list was longer than what was read
+  h.desk.listed = [];
+  await h.tick();
+  assert.equal(status(h, 1), "active");
+  h.end();
+  await h.tick();
+  assert.equal(status(h, 1), "active", "nothing is decided on a list that says too little");
+  await h.tick(5000);
+  assert.equal(usual.at(-1), "wait", "a pass without a poll has no news");
+  cut.clear();
+  await h.tick();
+  assert.equal(status(h, 1), "done");
+  const plain = desk({ parts: { standing: (item, known) => { usual.push(known); return known; } } });
+  plain.desk.listed = [1];
+  await plain.tick();
+  plain.end();
+  await plain.tick();
+  assert.deepEqual([usual.at(-1), status(plain, 1)], [undefined, "done"], "work that is not open ends with its run");
+});
+
 test("a retry waits for news from the system, and ends when nothing is left to do", async () => {
-  const waiting = desk({ open: true, parts: byDesk });
+  const waiting = desk({ open: true });
   waiting.desk.listed = [1];
   await waiting.tick();
   waiting.end("error");
@@ -122,9 +143,10 @@ test("a retry waits for news from the system, and ends when nothing is left to d
 
 test("a mark is made once, kept over a retry, and taken off when the work is over", async () => {
   const seen = [];
+  const savedMarks = [];
   let refuse = false;
   const h = desk({ parts: {
-    started: async (item) => { seen.push(`on ${item.label}`); return { id: 7 }; },
+    started: async (item) => { seen.push(`on ${item.label}`); h.onSave = () => { if (JSON.parse(h.saved).items["request:1"].mark) { savedMarks[0] ??= h.sent.length === 1 && status(h, 2) === undefined; } }; return { id: 7 }; },
     ended: async (item, mark) => { seen.push(`off ${item.label} ${mark.id}`); if (refuse) throw new SourceError("busy", { status: 502 }); },
   } });
   h.desk.listed = [1];
@@ -132,6 +154,7 @@ test("a mark is made once, kept over a retry, and taken off when the work is ove
   h.end("error");
   await h.tick();
   assert.deepEqual(seen, ["on D-1"]);
+  assert.deepEqual(savedMarks, [true], "saved right away, or a stop would leave it up for good");
   refuse = true;
   h.end();
   await h.tick();
@@ -181,7 +204,8 @@ test("a notice goes to a second place as well, and each place is tried on its ow
 
 test("the limit can be said right after the last round, once the system confirms it", async () => {
   /** @type {any} */ let answer = undefined;
-  const h = desk({ settings: { maxRounds: () => 1 }, parts: { lastRoundOver: async () => { if (answer === "down") throw new SourceError("down"); return answer; } } });
+  let asked = 0;
+  const h = desk({ settings: { maxRounds: () => 1 }, parts: { lastRoundOver: async () => { asked += 1; if (answer === "down") throw new SourceError("down"); return answer; } } });
   h.desk.listed = [1];
   await h.tick();
   h.desk.listed = [];
@@ -190,6 +214,11 @@ test("the limit can be said right after the last round, once the system confirms
   answer = "down";
   await h.tick();
   assert.equal(h.paused().length, 0);
+  answer = undefined;
+  await h.tick();
+  const before = asked;
+  for (let i = 0; i < 10; i += 1) await h.tick(5000);
+  assert.equal(asked, before, "no answer is asked for once a minute, not on every pass");
   answer = true;
   await h.tick();
   await h.tick();
@@ -250,6 +279,10 @@ test("work that is set aside is not handled, and its problem is said once for it
   h.desk.listed = [east(4)];
   await h.tick();
   assert.equal(h.paused().length, 2, "said again when it comes back");
+  h.desk.listed = [];
+  h.rules = file(DOORS.replace("Open it", "Paint it"));
+  await h.tick();
+  assert.equal(Object.keys(h.engine.state.notices).length, 0, "and forgotten when the rules change");
 });
 
 test("an adapter can ask for a new thread, but never for the same occasion", async () => {
@@ -311,6 +344,11 @@ test("an older state is upgraded before it is checked, and work goes on in its t
   h.desk.listed = [{ id: 1, rev: "b" }];
   await h.tick();
   assert.deepEqual([h.sent.at(-1).text, h.sent.at(-1).threadId], ["again D-1 3", "9.9"]);
+  assert.equal(JSON.parse(h.kept).old, true, "the file from before is kept, so that version can come back");
+  h.kept = undefined;
+  h.boot();
+  await h.tick();
+  assert.equal(h.kept, undefined, "and is not replaced by one of the new kind");
 });
 
 test("saved work of an adapter is checked by the adapter", async () => {
@@ -325,7 +363,7 @@ test("saved work of an adapter is checked by the adapter", async () => {
 });
 
 test("rules share a feed, and a rule that takes over work finds it", async () => {
-  const h = desk({ rules: file(DOORS, WINDOWS), open: true, parts: byDesk });
+  const h = desk({ rules: file(DOORS, WINDOWS), open: true });
   h.desk.listed = [{ id: 1, rule: "windows" }];
   await h.tick();
   assert.match(h.started[0].message, /rule "windows"/);
@@ -333,5 +371,5 @@ test("rules share a feed, and a rule that takes over work finds it", async () =>
   h.end("error");
   h.desk.listed = [1];
   for (let i = 0; i < 4; i += 1) await h.tick();
-  assert.match(h.started[1].message, /rule "doors"\.[^]*attempt|rule "doors"/);
+  assert.match(h.started[1].message, /rule "doors"\./);
 });
