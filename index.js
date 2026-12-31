@@ -7,7 +7,7 @@ export {
 } from "./src/messages.js";
 export { checkRulesFile, createRulesStore, parseReportTo, parseRulesFile, stringList } from "./src/rules.js";
 export {
-  createCommittedCheck, createPoller, createRunCheck, createSender, createStateStore, threadSessionKey,
+  createCommittedCheck, createEndCheck, createPoller, createRunCheck, createSender, createStateStore, threadSessionKey,
 } from "./src/runtime.js";
 export { createEventsService } from "./src/service.js";
 export { commonSettings, resolveModel, settingsReader } from "./src/settings.js";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,11 +12,14 @@ async function gateway(config = {}, source = {}) {
   const dir = await mkdtemp(join(tmpdir(), "ec-service-"));
   const rulesFile = join(dir, "rules.yml");
   await writeFile(rulesFile, file(DOORS));
-  const seen = { sent: [], runs: [], failures: [], logs: [], git: 0, signal: undefined };
+  const seen = { sent: [], runs: [], failures: [], logs: [], git: 0, signal: undefined, asked: [], messages: [] };
   const api = {
     runtime: {
       config: { current: () => ({}) },
-      subagent: { run: async (r) => { seen.runs.push(r); return { runId: "r1" }; }, waitForRun: async () => ({ status: "pending" }) },
+      subagent: {
+        run: async (r) => { seen.runs.push(r); return { runId: "r1" }; }, waitForRun: async () => ({ status: "pending" }),
+        getSessionMessages: async (q) => { seen.asked.push(q); return { messages: seen.messages }; },
+      },
       agent: { session: { getSessionEntryAsync: async () => undefined } },
     },
   };
@@ -59,6 +62,24 @@ test("the service starts a run through the Gateway, saves its state and stops", 
   assert.equal(JSON.parse(await readFile(join(dir, "state", "test-events", "state.json"), "utf8")).items.a.status, "active");
   assert.equal(seen.failures.at(-1), "ok");
   assert.equal(seen.signal.aborted, true);
+});
+
+test("the service asks the session about a run from before the start of its process", async () => {
+  const { service, ctx, seen, dir } = await gateway();
+  // What an earlier process left behind: a run that the Gateway now answers "pending" for.
+  const item = {
+    key: "a", event: "thing_ready", rule: "doors", watchId: "doors", label: "A", url: "https://tracker.example/a", revision: "1", at: 0,
+    status: "active", round: 1, attempt: 1, doneAt: 0, startedAt: 1, runId: "r0", sessionKey: "agent:main:slack:channel:c1:thread:m0",
+  };
+  await mkdir(join(dir, "state", "test-events"), { recursive: true });
+  await writeFile(join(dir, "state", "test-events", "state.json"), JSON.stringify({ version: 1, items: { a: item } }));
+  seen.messages = [{ role: "assistant", stopReason: "stop", __openclaw: { runId: "r0" } }];
+  await service.start(ctx);
+  for (let i = 0; i < 50 && seen.asked.length === 0; i += 1) await delay(20);
+  await service.stop();
+  assert.deepEqual(seen.asked, [{ sessionKey: item.sessionKey, limit: 50 }]);
+  const saved = JSON.parse(await readFile(join(dir, "state", "test-events", "state.json"), "utf8")).items.a;
+  assert.deepEqual([saved.status, saved.handled, seen.runs.length], ["done", "1", 0], "it had ended well, so nothing is started again");
 });
 
 test("a setting that cannot be used keeps the service from polling, and says which", async () => {
