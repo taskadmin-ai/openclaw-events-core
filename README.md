@@ -4,8 +4,10 @@ The shared part of event plugins for [OpenClaw](https://github.com/openclaw/open
 
 **This is a library, not a plugin.** There is nothing here to install in OpenClaw. A plugin brings it along as a normal dependency. Plugins that use it:
 
-- [openclaw-github-events](https://github.com/taskadmin-ai/openclaw-github-events) for GitHub (moving to this package)
+- [openclaw-github-events](https://github.com/taskadmin-ai/openclaw-github-events) for GitHub
 - [openclaw-jira-events](https://github.com/taskadmin-ai/openclaw-jira-events) for Jira
+
+The [software page](https://www.taskadmin.ai/software) says what the plugins do, for people who would use them.
 
 ## What it does
 
