@@ -885,7 +885,8 @@ export function createEngine(deps) {
       finish(gone, { gaveUp: true });
       return;
     }
-    const candidate = { ...answer, feed };
+    // Whether it is open work is what the feed said. An answer that was built anew can lack it.
+    const candidate = { ...answer, open: found.open, feed };
     const round = retry ? item.round : (item?.round ?? 0) + 1;
     const attempt = retry ? item.attempt + 1 : 1;
     const step = found.open ? `round-${round}` : candidate.revision;

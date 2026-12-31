@@ -385,6 +385,15 @@ test("rules share a feed, and a rule that takes over work finds it", async () =>
   assert.match(h.started[1].message, /rule "doors"\./);
 });
 
+test("work stays open when the answer just before the start does not say so", async () => {
+  const h = desk({ open: true, parts: { confirm: async ({ key, event, rule, revision, url, label, at }) => ({ key, event, rule, revision, url, label, at }) } });
+  h.desk.listed = [1];
+  await h.tick();
+  h.end();
+  for (let i = 0; i < 4; i += 1) await h.tick();
+  assert.deepEqual([h.engine.state.items["request:1"].round, h.engine.state.items["request:1"].open], [1, true], "a retry of the same round, and not round after round");
+});
+
 /** One question for all rules whose ID names what it asks for, so it changes with the rules. */
 const naming = (d) => ({
   feeds: (rules) => [{
