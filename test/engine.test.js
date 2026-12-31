@@ -185,6 +185,15 @@ test("a restart repeats neither the message nor the run", async () => {
   assert.deepEqual([h.started.length, h.sent.length], [1, 1]);
 });
 
+test("the opening message is saved before the run starts", async () => {
+  const h = host(file(DOORS));
+  let saved;
+  h.started.push = (r) => { saved = h.saved; return Array.prototype.push.call(h.started, r); };
+  h.tracker.things = [door(1)];
+  await h.tick();
+  assert.equal(JSON.parse(saved).items["doors:1"].thread.messageId, "m1", "a crash from here on posts no second message");
+});
+
 test("a run that the host refuses is tried again later, without a second opening message", async () => {
   const h = host(file(DOORS));
   h.tracker.things = [door(1)];
