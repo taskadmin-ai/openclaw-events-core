@@ -195,15 +195,16 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * came back during the run in a way that earns another one. `yielded` says that the run went on
  * under another ID, to wait for its own subagents. `answered` says that the system called it
  * done while the run still worked. `stuck` work waits for a person or for the system. `open` is
- * the candidate's. `mark` is what `started` returned. `limitCheck` says that `lastRoundOver`
- * has to be asked.
+ * the candidate's, and so is `scope`: a retry has to know its part of the system also when its
+ * feed has no list yet. `mark` is what `started` returned. `limitCheck` says that
+ * `lastRoundOver` has to be asked.
  *
  * @typedef {{
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
  *   status: "active" | "retry" | "stuck" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
  *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, yielded?: boolean, handled?: string, startFailures?: number, notBefore?: number,
- *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number, open?: boolean,
+ *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number, open?: boolean, scope?: string,
  * }} Item
  */
 
@@ -289,6 +290,8 @@ function assertState(state, adapter) {
     need(isCount(item.round) && isCount(item.attempt), `a number of ${at}`);
     need((item.data === undefined || isMap(item.data)) && (adapter.isData?.(item) ?? true), `the data of ${at}`);
     need(item.mark === undefined || isMap(item.mark), `the mark of ${at}`);
+    // It names a notice, and an adapter may ask its system about it. What it has to look like is for `isData` to say.
+    need(item.scope === undefined || (typeof item.scope === "string" && item.scope.length <= 200 && !/[\r\n]/.test(item.scope)), `the scope of ${at}`);
     need(item.reportTo === undefined || isReportTo(item.reportTo), `the channel of ${at}`);
     need(item.thread === undefined || (isMap(item.thread) && ["slack", "discord"].includes(item.thread.channel) && /^[\w.:-]{1,80}$/.test(String(item.thread.messageId)) && /^channel:[A-Za-z0-9]{1,40}$/.test(String(item.thread.target))), `the thread of ${at}`);
   }
@@ -856,7 +859,7 @@ export function createEngine(deps) {
   const itemFor = (c, item) => ({
     status: "done", doneAt: now(), round: 0, attempt: 0, ...item,
     key: c.key, event: c.event, rule: c.rule.name, watchId: c.feed, reportTo: c.rule.reportTo,
-    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), open: c.open ? true : undefined,
+    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), open: c.open ? true : undefined, scope: c.scope,
   });
 
   /** @param {C & { feed: string }} found @returns {Promise<void>} */
@@ -893,8 +896,9 @@ export function createEngine(deps) {
       finish(gone, { gaveUp: true });
       return;
     }
-    // Whether it is open work is what the feed said. An answer that was built anew can lack it.
-    const candidate = { ...answer, open: found.open, feed };
+    // Whether it is open work, and which part of the system it is in, is what the feed said. An
+    // answer that was built anew can lack both.
+    const candidate = { ...answer, open: found.open, scope: found.scope, feed };
     const round = retry ? item.round : (item?.round ?? 0) + 1;
     const attempt = retry ? item.attempt + 1 : 1;
     const step = found.open ? `round-${round}` : candidate.revision;
@@ -978,6 +982,8 @@ export function createEngine(deps) {
     }
     queue.set(item.key, {
       ...known, key: item.key, event: item.event, rule, revision: item.revision, url: item.url, label: item.label, at: item.at, data: item.data, open: item.open, feed: item.watchId,
+      // From the list when there is one. Work that was saved before the scope was has none of its own.
+      scope: known?.scope ?? item.scope,
     });
   }
 
