@@ -59,6 +59,7 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
     },
     /** The Gateway restarts: every run in it is gone, and nobody can say how it went. */
     restart() {
+      h.clock += 1000; // it takes a moment
       h.hostStartedAt = h.clock;
       for (const id of Object.keys(h.runs)) h.runs[id] = "running"; // what OpenClaw answers for a run it no longer has
       h.boot();
