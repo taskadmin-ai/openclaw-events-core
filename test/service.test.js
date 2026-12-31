@@ -31,7 +31,7 @@ async function gateway(config = {}, source = {}) {
     createSource: ({ signal }) => {
       seen.signal = signal;
       return {
-        system: "Tracker", watchId: (rule) => rule.name, confirm: async (c) => c, isUrl: () => true,
+        system: "Tracker", watchId: (rule) => rule.name, confirm: async (c) => c, isUrl: () => true, isLabel: () => true,
         poll: async (rule) => ({ candidates: [{ key: "a", event: rule.event, rule, revision: "1", url: "https://tracker.example/a", label: "A", at: 0 }] }),
         openingMessage: () => "hello", followUpMessage: () => "again", facts: () => ["It is ready."], ...source,
       };

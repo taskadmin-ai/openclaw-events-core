@@ -13,12 +13,13 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 3. Outside text goes through `plain()`, `label()`, `code()` or `marked()` before it is posted.
 4. When a limit or a failure stops or skips work, it is announced, once. Silence is a bug.
 5. A failed poll changes nothing. It must never look like "nothing is waiting".
-6. The opening message is saved before the run starts, so a restart repeats neither the message nor the run.
+6. The opening message is saved as soon as it is sent, and before the run starts. So a restart does not repeat the run. It can repeat the message only when it falls between the two.
 7. A setting that cannot be used is an error, never a silent default.
 
 ## Things learned the hard way
 
 - The Gateway gives a service five seconds to stop. A pass can take longer, so it has to give up when it is asked to. Check `stopping()` in every new loop. Reads end at the signal, writes finish.
+- After a restart OpenClaw does not take up a run that a plugin started, and answers for it as for one that still works. Compare the start of the run with the start of the process. A reload of the plugin is no restart: the run goes on.
 - What is saved is read again later and turned into links, chat targets and the agent's task. `assertState()` checks it on load. Add a check there for every new field that ends up in one of those.
 - A rule can be named like something every object has, such as `constructor`. Use `Object.hasOwn` before reading a count by name.
 - Never run `git status`, `git ls-files`, `git diff` or `git add` in a checkout that someone less trusted can write. Git runs programs that the checkout's own config names. Look objects up with `git rev-parse`, with `GIT_ALLOW_PROTOCOL` set to nothing and `GIT_NO_LAZY_FETCH=1`.

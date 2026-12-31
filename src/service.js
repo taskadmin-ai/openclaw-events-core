@@ -68,6 +68,7 @@ export function createEventsService({ id, api, sdk, resolve, parse, createSource
       });
       engine = createEngine({
         id, settings, logger: ctx.logger, stopping: () => loop.signal.aborted,
+        hostStartedAt: Math.floor(performance.timeOrigin), // the plugin runs in the Gateway's own process
         source: createSource({ settings, signal: loop.signal, logger: ctx.logger }),
         rulesStore: createRulesStore({
           id, file: /** @type {string} */ (settings.rulesFile), parse: (source) => parse(source, settings),

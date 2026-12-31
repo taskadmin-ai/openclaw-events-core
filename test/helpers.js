@@ -55,6 +55,7 @@ export function host(rules, settings = {}, options = {}) {
       openingMessage: (c) => `${tag(c.rule.icon, c.rule.name)} ${link(label(c.label), c.url)}: ${plain(c.title)}`,
       followUpMessage: (c, round) => `Ready again (round ${round}).`,
       facts: (c, { round, attempt }) => [`${c.url} is ready (round ${round}, attempt ${attempt}).`],
+      isLabel: (name) => /^T-\d+$/.test(name),
       isUrl: (url) => url.startsWith("https://tracker.example/"),
     }),
   });

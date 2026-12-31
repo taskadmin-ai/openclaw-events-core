@@ -17,8 +17,9 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * `key` names the thing the work is about, for as long as it exists. `revision` names this
  * occasion: the same thing with a new revision is a new round. `label` and `url` are shown and
  * saved, so they hold nothing but IDs. `title` is outside text, for display only: it is
- * neither saved nor given to the agent. `at` is when it happened, and older work goes first.
- * `bounced` says that the thing was away only for a moment before it came back.
+ * neither saved nor given to the agent. `at` is when this revision came about: never earlier
+ * than the moment the thing began to wait again, because work from before a run started counts
+ * as seen by that run. Older work goes first. `bounced` says that the thing was away only for a moment before it came back.
  * `data` is the source's own, saved with the work and handed back to it.
  *
  * @template {object} F
@@ -37,8 +38,9 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
 
 /**
  * What the engine remembers for a source about one rule. `since` is when the rule went live
- * as it is now. `data` belongs to the source and has to survive JSON.
- * @typedef {{ since: number, data: Record<string, any> }} Watch
+ * as it is now. `data` belongs to the source and has to survive JSON. The engine does not look
+ * into it, so a source checks what it takes from there before it uses it in a question.
+ * @typedef {{ since: number, rule: string, data: Record<string, any> }} Watch
  */
 
 /**
@@ -53,7 +55,8 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *   depend on a search index. It returns the work, or undefined when it is off.
  * - `facts` are the lines of the agent's task that say what happened: links, IDs and numbers
  *   that matched a strict pattern, and never free text from the system.
- * - `isUrl` recognizes the source's own links. Saved ones are checked with it.
+ * - `isUrl` and `isLabel` recognize the source's own links and labels. Saved ones are checked
+ *   with them.
  *
  * @template {object} F
  * @typedef {{
@@ -66,6 +69,7 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  *   followUpMessage(candidate: Candidate<F>, round: number): string,
  *   facts(candidate: Candidate<F>, run: { round: number, attempt: number }): string[],
  *   isUrl(url: string): boolean,
+ *   isLabel(label: string): boolean,
  * }} Source
  */
 
@@ -76,13 +80,14 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
 
 /**
  * One piece of work as it is saved. `round` counts the runs it has had, `attempt` the tries of
- * the current run. `handled` is the revision that needs no run any more.
+ * the current run. `handled` is the revision that needs no run any more. `again` says that it
+ * came back during the run in a way that earns another one.
  *
  * @typedef {{
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
  *   status: "active" | "retry" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
- *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, handled?: string, startFailures?: number, notBefore?: number,
+ *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, handled?: string, startFailures?: number, notBefore?: number,
  * }} Item
  */
 
@@ -115,6 +120,8 @@ const HOUR = 60 * MINUTE;
 const KEEP_MS = 30 * 24 * HOUR;
 /** Trouble with the system that is shorter than this is not announced. */
 const OUTAGE_NOTICE_MS = 10 * MINUTE;
+/** Two polls and a bit more. A revision from before the start of a run is seen within this time. */
+const LATE_POLLS = 3;
 /** A run that still works after this many job timeouts is given up on. */
 const STILL_RUNNING_FACTOR = 3;
 
@@ -131,9 +138,9 @@ export function emptyState() {
  * saved is used later for links, chat targets and the agent's task, so a value of the wrong
  * kind there must not be acted on. Throws with the place of the first problem.
  *
- * @param {any} state @param {(url: string) => boolean} isUrl @returns {asserts state is State}
+ * @param {any} state @param {{ isUrl(url: string): boolean, isLabel(label: string): boolean }} source @returns {asserts state is State}
  */
-function assertState(state, isUrl) {
+function assertState(state, { isUrl, isLabel }) {
   /** @param {boolean} ok @param {string} where */
   const need = (ok, where) => {
     if (!ok) throw new Error(`the saved state cannot be used: ${where} is not what this plugin writes. Repair or remove the state file`);
@@ -146,11 +153,13 @@ function assertState(state, isUrl) {
   const isReportTo = (to) => isMap(to) && ["slack", "discord"].includes(to.channel) && /^[A-Za-z0-9]{1,40}$/.test(String(to.id));
   for (const part of ["watches", "items", "notices"]) need(isMap(state[part]), part);
   need(isMap(state.days) && isMap(state.days.runs), "days");
-  for (const [id, watch] of Object.entries(state.watches)) need(isMap(watch) && isCount(watch.since) && isMap(watch.data), `the watch ${JSON.stringify(id).slice(0, 80)}`);
+  for (const [id, watch] of Object.entries(state.watches)) need(isMap(watch) && isCount(watch.since) && typeof watch.rule === "string" && isMap(watch.data), `the watch ${JSON.stringify(id).slice(0, 80)}`);
   for (const [key, item] of Object.entries(state.items)) {
     const at = `the item ${JSON.stringify(key).slice(0, 80)}`;
     need(isMap(item) && item.key === key, at);
     for (const part of ["event", "rule", "watchId", "label", "revision"]) need(typeof item[part] === "string" && !/[\r\n]/.test(item[part]), `\`${part}\` of ${at}`);
+    need(/^[a-z][a-z0-9_]{0,63}$/.test(item.event), `the event of ${at}`);
+    need(item.label.length <= 200 && isLabel(item.label), `the label of ${at}`);
     need(["active", "retry", "done"].includes(item.status), `the status of ${at}`);
     need(typeof item.url === "string" && !/[\s<>|]/.test(item.url) && isUrl(item.url), `the link of ${at}`);
     need(isCount(item.round) && isCount(item.attempt), `a number of ${at}`);
@@ -181,12 +190,14 @@ function assertState(state, isUrl) {
  *   logger: Logger,
  *   now?: () => number,
  *   stopping?: () => boolean,
- * }} deps `id` is the plugin's ID. It starts every log line and names every run
+ *   hostStartedAt?: number,
+ * }} deps `id` is the plugin's ID. It starts every log line and names every run. `hostStartedAt` is
+ *   when the process started that carries the runs. A run from before that is over
  */
 export function createEngine(deps) {
   /** @typedef {import("./rules.js").Rule<F>} R */
   /** @typedef {Candidate<F>} C */
-  const { id: pluginId, source, settings, now = Date.now } = deps;
+  const { id: pluginId, source, settings, now = Date.now, hostStartedAt = 0 } = deps;
   const { system } = source;
   const logger = {
     /** @param {string} m */ info: (m) => deps.logger.info(`${pluginId}: ${m}`),
@@ -212,7 +223,10 @@ export function createEngine(deps) {
   const holdUntil = new Map();
   /** Why it could not start, by the same key. Gone as soon as the work starts or is no longer waiting. @type {Map<string, string>} */
   const startProblems = new Map();
+  /** Rules that are refused at the moment. They keep their place until they are repaired or removed. @type {Set<string>} */
+  let refused = new Set();
   let lastHealth = "";
+  let lastLoadError = "";
 
   const save = () => deps.store.save(state);
 
@@ -295,9 +309,11 @@ export function createEngine(deps) {
    */
   function sameWork(item, c) {
     if (!item || item.startedAt === undefined || item.revision === c.revision) return false;
-    if (c.at <= item.startedAt) return true;
-    const working = item.status !== "done" || c.at < (item.endedAt ?? 0);
-    return working && c.bounced === true;
+    const ended = item.status === "done" ? item.endedAt ?? 0 : Infinity;
+    // Only while it can still be news from before the start. Much later, an old time says
+    // nothing about what the run has seen.
+    if (c.at <= item.startedAt) return now() - ended <= LATE_POLLS * settings.pollSeconds * 1000;
+    return c.at < ended && c.bounced === true && !item.again;
   }
 
   /** @param {Item} item @param {C} c */
@@ -319,7 +335,7 @@ export function createEngine(deps) {
     const watchId = source.watchId(rule);
     const known = state.watches[watchId];
     // On a copy, so a poll that fails halfway leaves no trace.
-    /** @type {Watch} */ const watch = known ? structuredClone(known) : { since: now(), data: {} };
+    /** @type {Watch} */ const watch = known ? structuredClone(known) : { since: now(), rule: rule.name, data: {} };
     let result;
     try {
       result = await source.poll(rule, { now: now(), fresh: !known, watch, isHandled });
@@ -351,6 +367,7 @@ export function createEngine(deps) {
       // The system still shows it, so its rounds and limits are kept. Stamped hourly at most.
       if (item && now() - (item.seenAt ?? 0) >= HOUR) item.seenAt = now();
       if (item && sameWork(item, c)) await absorb(item, c);
+      else if (item && item.status !== "done" && item.revision !== c.revision) item.again = true;
       if (item?.status === "active" || item?.status === "retry") continue;
       if (item?.handled === c.revision) continue;
       if (item && item.round >= settings.maxRounds) {
@@ -380,11 +397,15 @@ export function createEngine(deps) {
     resolve("system:", new Set(groups.keys()));
   }
 
-  /** After a change: forget what no rule watches any more, so a rule that returns starts afresh. @param {R[]} rules */
+  /**
+   * After a change: forget what no rule watches any more, so a rule that returns starts afresh.
+   * A rule that is only refused keeps its place. Repaired, it goes on where it was.
+   * @param {R[]} rules
+   */
   function pruneWatches(rules) {
     const ids = new Set(rules.map((rule) => source.watchId(rule)));
     for (const id of Object.keys(state.watches)) {
-      if (ids.has(id)) continue;
+      if (ids.has(id) || refused.has(state.watches[id]?.rule ?? "")) continue;
       delete state.watches[id];
       resolve(`watch:${id}:`);
     }
@@ -416,6 +437,7 @@ export function createEngine(deps) {
   async function settle(ruleByName) {
     const timeout = settings.jobTimeoutSeconds * 1000;
     for (const item of Object.values(state.items)) {
+      if (stopping()) return;
       if (item.status !== "active") continue;
       const age = now() - (item.startedAt ?? now());
       if (item.outcome === undefined && !(item.runId && item.sessionKey)) {
@@ -425,6 +447,12 @@ export function createEngine(deps) {
         let status = await deps.checkRun({ runId: item.runId, sessionKey: item.sessionKey }).catch(() => /** @type {const} */ ("unknown"));
         if (status === "running" && age >= timeout * STILL_RUNNING_FACTOR) status = "error";
         if (status === "unknown" && age >= timeout) status = "error";
+        // A restart of the host ends every run in it, and OpenClaw does not take up one that a
+        // plugin started. It answers for such a run as for one that still works.
+        if (status !== "ok" && (item.startedAt ?? 0) < hostStartedAt) {
+          status = "error";
+          logger.info(`${item.rule} ${item.label} was cut off by a restart`);
+        }
         if (status === "ok" || status === "error") item.outcome = status;
       }
       if (item.outcome === undefined) continue;
@@ -434,7 +462,9 @@ export function createEngine(deps) {
         continue;
       }
       const rule = ruleOf(item, ruleByName);
-      if (!rule) {
+      if (!rule && refused.has(item.rule)) {
+        item.status = "retry"; // it waits for its rule to be repaired
+      } else if (!rule) {
         // Its rule is gone or looks for something else now, so there is nothing to retry or announce.
         finish(item, { gaveUp: true });
       } else if (item.attempt >= settings.maxAttempts) {
@@ -525,7 +555,7 @@ export function createEngine(deps) {
     if (tellThread) await say(thread, source.followUpMessage(candidate, round), candidate.label);
 
     const sessionKey = deps.sessionKeyFor({ channel: thread.channel, id: rule.reportTo.id }, thread.messageId);
-    const message = handoff({ system, event: candidate.event, rule, label: candidate.label, facts: source.facts(candidate, { round, attempt }), thread, isNew });
+    const message = handoff({ system, event: candidate.event, rule, label: candidate.label, facts: source.facts(candidate, { round, attempt }), thread, isNew, again: attempt > 1 });
     let started;
     try {
       started = await deps.startRun({
@@ -533,6 +563,8 @@ export function createEngine(deps) {
         idempotencyKey: `${pluginId}:${candidate.key}:${candidate.revision}:r${round}:a${attempt}:${thread.messageId}`,
       });
     } catch (err) {
+      // A start that the stop cut off is no failed one. It is in line again after the restart.
+      if (stopping()) return save();
       next.startFailures = (next.startFailures ?? 0) + 1;
       next.notBefore = now() + Math.min(30, 2 ** (next.startFailures - 1)) * MINUTE;
       logger.warn(`could not start ${candidate.label}: ${errorText(err)}`);
@@ -545,7 +577,7 @@ export function createEngine(deps) {
       await save();
       return;
     }
-    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce"])) delete next[part];
+    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce", "again"])) delete next[part];
     resolve(`start:${candidate.key}:`);
     Object.assign(next, { status: "active", round, attempt, startedAt: now(), runId: started.runId, sessionKey });
     state.days.runs[rule.name] = runsToday(rule.name) + 1;
@@ -561,6 +593,7 @@ export function createEngine(deps) {
     for (const item of Object.values(state.items)) {
       if (item.status !== "retry") continue;
       const rule = ruleOf(item, ruleByName);
+      if (!rule && refused.has(item.rule)) continue;
       if (!rule) {
         finish(item, { gaveUp: true });
         continue;
@@ -624,9 +657,10 @@ export function createEngine(deps) {
     for (const p of loaded.problems) {
       const id = `${p.id}:${p.text}`;
       current.add(id);
-      announce(id, { reportTo: p.reportTo, text: pauseMessage({ rule: p.rule, title: "Rule refused", reason: `${marked(p.text)}.`, next: "The other rules keep running." }) });
+      announce(id, { reportTo: p.reportTo, text: pauseMessage({ rule: p.rule, title: "Rule refused", reason: `${marked(p.text)}.`, next: `${p.rule ? "It keeps its place and goes on when it is repaired. " : ""}The other rules keep running.` }) });
     }
     resolve("rule:", current);
+    refused = new Set(loaded.problems.flatMap((p) => (p.rule ? [p.rule] : [])));
   }
 
   function prune() {
@@ -645,9 +679,16 @@ export function createEngine(deps) {
     /** One pass. Never throws for trouble with the system, the chat or the agent. */
     async tick() {
       if (state === undefined) {
-        const loaded = { ...emptyState(), ...(await deps.store.load()) };
-        assertState(loaded, source.isUrl);
-        state = loaded;
+        try {
+          const loaded = { ...emptyState(), ...(await deps.store.load()) };
+          assertState(loaded, source);
+          state = loaded;
+        } catch (err) {
+          // Tried again on every pass, so a repair is picked up. Said once.
+          if (errorText(err) === lastLoadError) return;
+          lastLoadError = errorText(err);
+          throw err;
+        }
       }
       const loaded = await deps.rulesStore.refresh();
       reportRules(loaded);

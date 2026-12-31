@@ -34,7 +34,7 @@ A plugin brings two things. The types in `src/rules.js` and `src/engine.js` desc
 | `confirm(candidate)` | Is this still true, just before a run starts? |
 | `openingMessage`, `followUpMessage` | What is posted in the channel? |
 | `facts(candidate, run)` | What is the agent told? Links, IDs and numbers only |
-| `isUrl(url)` | Is this one of the system's own links? |
+| `isUrl(url)`, `isLabel(label)` | Is this one of the system's own links or labels? |
 
 ```js
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -50,6 +50,8 @@ export default definePluginEntry({
   },
 });
 ```
+
+Until version 1.0 this interface can change with the middle number of the version. It fits systems where a run ends the work. Work that ends when the system says so, or that writes something back, will need more. A plugin names one exact version, so it moves when it is ready.
 
 `sdk` holds two functions of the OpenClaw plugin SDK. The plugin passes them in, so this package never imports OpenClaw.
 

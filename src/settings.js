@@ -48,11 +48,11 @@ export function settingsReader(raw = {}, env = {}) {
      */
     givenOrEnv(key, ...names) {
       if (raw[key] !== undefined) return reader.given(key);
-      for (const name of names) {
-        const value = text(env[name]);
-        if (value !== undefined) return value;
-      }
-      return undefined;
+      // The first variable that is there counts. One that did not resolve is not passed over.
+      const name = names.find((n) => env[n] !== undefined && env[n]?.trim() !== "");
+      const value = name === undefined ? undefined : text(env[name]);
+      if (name !== undefined && value === undefined) problems.push(`${name} in the environment has no usable value. A variable that did not resolve?`);
+      return value;
     },
     /** @param {string} key @param {RegExp} pattern @param {string} what what each entry should be, for the message */
     list(key, pattern, what) {

@@ -125,11 +125,13 @@ export function pauseMessage({ rule, where, url, reason, next, title = "Paused" 
  *
  * @param {{
  *   system: string, event: string, rule: { name: string, instructions: string }, label: string, facts: string[],
- *   thread: { channel: string, target: string, messageId: string }, isNew: boolean,
- * }} work
+ *   thread: { channel: string, target: string, messageId: string }, isNew: boolean, again?: boolean,
+ * }} work `again` says that an earlier try broke off
  */
-export function handoff({ system, event, rule, label: name, facts, thread, isNew }) {
-  const lines = [`${system} event ${event}, rule "${rule.name}".`, ...facts, `Instructions for this rule:\n${rule.instructions}`];
+export function handoff({ system, event, rule, label: name, facts, thread, isNew, again }) {
+  const lines = [`${system} event ${event}, rule "${rule.name}".`, ...facts,
+    ...(again ? ["An earlier try broke off. Look at what it has already done, in the thread and in the system itself, and do not do that twice."] : []),
+    `Instructions for this rule:\n${rule.instructions}`];
   const where = `channel "${thread.channel}", target "${thread.target}"`;
   if (thread.channel === "discord") {
     const create = `with the message tool: action "thread-create", that target and messageId, threadName "${rule.name}: ${name}"`;

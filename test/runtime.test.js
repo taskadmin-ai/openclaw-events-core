@@ -269,6 +269,10 @@ test("a setting that is given but cannot be used is a problem, never a silent de
   const env = { TOKEN: "env" };
   assert.equal(settingsReader({}, env).givenOrEnv("token", "OTHER", "TOKEN"), "env");
   assert.equal(settingsReader({ token: "own" }, env).givenOrEnv("token", "TOKEN"), "own");
+  const broken = settingsReader({}, { FIRST: "${NOT_THERE}", SECOND: "other" });
+  assert.equal(broken.givenOrEnv("token", "FIRST", "SECOND"), undefined);
+  assert.match(broken.problems.join(), /FIRST in the environment has no usable value/);
+  assert.equal(settingsReader({}, { FIRST: "", SECOND: "other" }).givenOrEnv("token", "FIRST", "SECOND"), "other", "an empty one is not there");
   for (const token of ["${NARROW}", "", { source: "file", id: "x" }]) {
     const reader = settingsReader({ token }, env);
     assert.equal(reader.givenOrEnv("token", "TOKEN"), undefined, "never the one from the environment instead");

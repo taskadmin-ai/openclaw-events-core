@@ -27,11 +27,12 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
     saved: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
     failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined),
     engine: /** @type {ReturnType<typeof createEngine<F>>} */ (/** @type {unknown} */ (undefined)),
+    hostStartedAt: 0,
     boot() {
       const now = () => h.clock;
       lastRules = undefined;
       h.engine = createEngine({
-        id, settings: h.settings, now, stopping, logger, source: createSource(now),
+        id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, source: createSource(now),
         rulesStore: { async refresh() {
           const changed = lastRules !== h.rules;
           lastRules = h.rules;
@@ -55,6 +56,12 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
         checkRun: async ({ runId }) => h.runs[runId] ?? "unknown",
         health: { failure: (e) => { h.failures.push(e.message); }, ok: () => { h.failures.push("ok"); } },
       });
+    },
+    /** The Gateway restarts: every run in it is gone, and nobody can say how it went. */
+    restart() {
+      h.hostStartedAt = h.clock;
+      for (const id of Object.keys(h.runs)) h.runs[id] = "running"; // what OpenClaw answers for a run it no longer has
+      h.boot();
     },
     async tick(ms = 61_000) {
       h.clock += ms;

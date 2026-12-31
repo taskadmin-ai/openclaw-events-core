@@ -110,7 +110,8 @@ export function createSender({ sendBatch, agentId, config }) {
 }
 
 /**
- * Whether a run is over. A run that waits for its own subagents reports "yielded" and
+ * Whether a run is over. After a restart of the Gateway the answer for an old run is "running",
+ * see `hostStartedAt` in the engine. A run that waits for its own subagents reports "yielded" and
  * goes on under another ID, so that one is followed.
  *
  * @param {any} subagent `api.runtime.subagent` @param {(sessionKey: string) => Promise<any>} getSession
