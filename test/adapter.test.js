@@ -9,7 +9,7 @@ import { DOORS, WINDOWS, file, parse } from "./helpers.js";
 
 /** `more` holds the optional parts, or replaces what is here. */
 function desk({ rules = file(DOORS), settings = {}, open = false, ...more } = {}) {
-  const d = { listed: [], down: false, marks: [], delivered: [], polls: 0 };
+  const d = { listed: [], problems: [], down: false, marks: [], delivered: [], polls: 0 };
   const h = testHost({
     rules, parse,
     settings: { maxInFlight: 1, maxRunsPerRulePerDay: 100, maxAttempts: 2, maxRounds: 3, pollSeconds: 60, jobTimeoutSeconds: 3600, ...settings },
@@ -23,7 +23,7 @@ function desk({ rules = file(DOORS), settings = {}, open = false, ...more } = {}
           return { candidates: d.listed.map((n) => ({
             key: `request:${n.id ?? n}`, event: n.event ?? all[0].event, rule: all.find((r) => r.name === n.rule) ?? all[0], revision: n.rev ?? "r", at: now(),
             url: `https://desk.example/${n.id ?? n}`, label: `D-${n.id ?? n}`, title: "A title", scope: n.scope, open, ...n.more,
-          })) };
+          })), problems: d.problems };
         },
       }],
       covers: (rule, item) => rule.event === item.event,
@@ -166,14 +166,17 @@ test("a mark is made once, kept over a retry, and taken off when the work is ove
   assert.deepEqual(seen.slice(2), ["off D-1 7"]);
 });
 
-test("a mark is saved before anything else starts, or a stop would leave it up for good", async () => {
-  const h = desk({ settings: { maxInFlight: 2 }, parts: { started: async () => ({ id: 7 }) } });
-  h.desk.listed = [1, 2];
+test("a mark is saved right away, or a stop before the end of the pass would leave it up for good", async () => {
+  const h = desk({ parts: { started: async () => ({ id: 7 }) } });
+  h.desk.listed = [1];
+  h.desk.problems = [{ id: "p", reason: "Something is odd." }];
   let saved;
-  h.started.push = (r) => { saved = JSON.parse(h.saved).items["request:1"]?.mark; return Array.prototype.push.call(h.started, r); };
+  h.sent.push = (m) => { // the notice goes out after the runs have started, and the process could be killed there
+    if (m.text.startsWith("⏸️")) saved = JSON.parse(h.saved).items["request:1"].mark;
+    return Array.prototype.push.call(h.sent, m);
+  };
   await h.tick();
-  assert.equal(h.started.length, 2);
-  assert.deepEqual(saved, { id: 7 }, "in the file when the second run starts");
+  assert.deepEqual(saved, { id: 7 });
 });
 
 test("a mark that cannot be made does not stop the run", async () => {
