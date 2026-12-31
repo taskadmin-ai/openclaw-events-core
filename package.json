@@ -1,0 +1,39 @@
+{
+  "name": "openclaw-events-core",
+  "version": "0.1.0",
+  "description": "The shared part of the OpenClaw event plugins: rules files, chat threads, limits, run tracking and notices.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taskadmin-ai/openclaw-events-core.git"
+  },
+  "engines": {
+    "node": ">=24.16.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./testing": "./testing.js"
+  },
+  "files": [
+    "index.js",
+    "testing.js",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26",
+    "typescript": "^7"
+  }
+}
