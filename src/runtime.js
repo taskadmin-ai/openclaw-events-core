@@ -42,10 +42,14 @@ export function createStateStore(file) {
     /**
      * Keeps the file as it is now next to itself, for the version that wrote it. An earlier copy
      * is replaced: this is called when a state from before is taken over, so what is there now
-     * is the last one that version has written.
+     * is the last one that version has written. Without a file there is nothing to keep.
      */
     async keep() {
-      await copyFile(file, file.replace(/(\.json)?$/, ".before-upgrade$1"));
+      try {
+        await copyFile(file, file.replace(/(\.json)?$/, ".before-upgrade$1"));
+      } catch (err) {
+        if (!(err instanceof Error && /** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT")) throw err;
+      }
     },
     /** @param {unknown} state */
     async save(state) {

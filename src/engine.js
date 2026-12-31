@@ -122,7 +122,8 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * - `newThread` says that work gets a new opening message although it has a thread.
  * - `standing` corrects what the engine makes of `open` work. The engine goes by the last poll
  *   of the feed: listed is `open`, no longer listed is `done`, not polled in this pass is
- *   `wait`, and a feed that fails is `unknown`. An adapter that knows better says so, for
+ *   `wait`, and a feed that fails is `unknown`. When a feed gets another ID, its open work goes
+ *   on with the feed that lists it now. An adapter that knows better says so, for
  *   example when its list was longer than what it could read. For other work the engine passes
  *   undefined, and undefined as the answer means that the end of the run decides.
  * - `stillWanted` is asked before a retry. When it says false there is nothing left to retry,
@@ -556,6 +557,9 @@ export function createEngine(deps) {
       const item = state.items[c.key];
       // The system still shows it, so its rounds and limits are kept. Stamped hourly at most.
       if (item && now() - (item.seenAt ?? 0) >= HOUR) item.seenAt = now();
+      // A key belongs to one feed, so the feed that lists it now is its feed. A shared question
+      // gets another ID when one of its rules changes, and its open work goes on under that.
+      if (item?.open && c.open) item.watchId = watchId;
       if (item && !c.open) {
         if (sameWork(item, c)) await absorb(item, c);
         else if ((item.status === "active" || item.status === "retry") && item.revision !== c.revision) item.again = true;
@@ -642,12 +646,28 @@ export function createEngine(deps) {
   /** What the last good poll says about an item, if it still lists it. @param {Item} item */
   const listing = (item) => listed.get(item.watchId)?.get(item.key);
 
-  /** How things stand with work that the system ends, or undefined when the end of its run decides. @param {Item} item @returns {Standing | undefined} */
-  function standingOf(item) {
+  /**
+   * How things stand with work that the system ends, or undefined when the end of its run decides.
+   * @param {Item} item @param {Map<string, R>} ruleByName @returns {Standing | undefined}
+   */
+  function standingOf(item, ruleByName) {
     /** @type {Standing | undefined} */ const usual = !item.open ? undefined
+      : !feeds?.some((feed) => feed.id === item.watchId) ? withoutFeed(item, ruleByName)
       : listedIn.get(item.watchId) === pass ? (listing(item) ? "open" : "done")
       : failing.has(item.watchId) ? "unknown" : "wait";
     return adapter.standing ? adapter.standing(item, usual) : usual;
+  }
+
+  /**
+   * The same for work whose feed is no longer there. A feed that lists it would have taken it
+   * over, so once each of them has been read and none has it, it is done. That must not be
+   * `wait` for good: the work would keep its slot, and nobody would hear of it.
+   * @param {Item} item @param {Map<string, R>} ruleByName @returns {Standing}
+   */
+  function withoutFeed(item, ruleByName) {
+    if (!ruleOf(item, ruleByName)) return "wait"; // its rule is gone too, and that is what ends it
+    if (feeds?.every((feed) => listedIn.has(feed.id))) return "done";
+    return failing.size > 0 ? "unknown" : "wait";
   }
 
   /** The rule an item belongs to now, when it still looks for the same thing. @param {Item} item @param {Map<string, R>} ruleByName */
@@ -720,7 +740,7 @@ export function createEngine(deps) {
       if (stopping()) return;
       if (item.status !== "active") continue;
       if (item.outcome === undefined) await lookAtRun(item);
-      const standing = standingOf(item);
+      const standing = standingOf(item, ruleByName);
       // Remembered, because the thing can be back before the run has ended. That is then a new
       // round, and not work that failed.
       if (standing === "done") item.answered = true;
@@ -766,8 +786,8 @@ export function createEngine(deps) {
     // Stuck work is over once the system says so, or once its rule is gone.
     for (const item of Object.values(state.items)) {
       if (item.status !== "stuck") continue;
-      const standing = standingOf(item);
-      const orphan = !ruleByName.has(item.rule) && !refused.has(item.rule);
+      const standing = standingOf(item, ruleByName);
+      const orphan = !ruleOf(item, ruleByName) && !refused.has(item.rule);
       if (standing === "done" || (standing !== "open" && orphan)) finish(item, { gaveUp: true });
     }
     for (const item of Object.values(state.items)) {
@@ -828,7 +848,7 @@ export function createEngine(deps) {
   const itemFor = (c, item) => ({
     status: "done", doneAt: now(), round: 0, attempt: 0, ...item,
     key: c.key, event: c.event, rule: c.rule.name, watchId: c.feed, reportTo: c.rule.reportTo,
-    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), ...(c.open ? { open: true } : {}),
+    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), open: c.open ? true : undefined,
   });
 
   /** @param {C & { feed: string }} found @returns {Promise<void>} */
@@ -938,7 +958,7 @@ export function createEngine(deps) {
     // reach further than the rules do now.
     if (!rule && refused.has(item.rule)) return;
     if (!rule) return finish(item, { gaveUp: true });
-    const standing = standingOf(item);
+    const standing = standingOf(item, ruleByName);
     const known = listing(item);
     if (standing === "done") return finish(item);
     if (standing !== undefined && standing !== "open" && !known) return;

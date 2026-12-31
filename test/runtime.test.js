@@ -117,6 +117,10 @@ test("the state from before an upgrade is kept next to the new one, the last one
     await store.save({ version: 1, items: {} });
     assert.equal(await readFile(join(dir, "state.before-upgrade.json"), "utf8"), old);
   }
+  const fresh = createStateStore(join(await mkdtemp(join(tmpdir(), "ec-state-")), "sub", "state.json"));
+  await fresh.load();
+  await fresh.keep(); // a plugin's first start: nothing to keep, and no reason to stop
+  await assert.rejects(createStateStore(dir).keep(), "a file that is there and cannot be copied is one");
 });
 
 test("stopping the loop never waits out the pause, also when a pass is running", async () => {

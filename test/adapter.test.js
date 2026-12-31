@@ -384,3 +384,92 @@ test("rules share a feed, and a rule that takes over work finds it", async () =>
   for (let i = 0; i < 4; i += 1) await h.tick();
   assert.match(h.started[1].message, /rule "doors"\./);
 });
+
+/** One question for all rules whose ID names what it asks for, so it changes with the rules. */
+const naming = (d) => ({
+  feeds: (rules) => [{
+    id: `requests:${rules.map((r) => r.name).join("+")}`, rule: rules[0],
+    async poll() {
+      if (d.down) throw new SourceError("down", { status: 502 });
+      return { candidates: d.listed.map((n) => ({ key: `request:${n}`, event: rules[0].event, rule: rules[0], revision: "r", at: 0, url: `https://desk.example/${n}`, label: `D-${n}`, open: true })) };
+    },
+  }],
+});
+
+test("open work whose feed gets another ID goes on with the feed that lists it", async () => {
+  const h = desk({ parts: naming });
+  h.desk.listed = [1];
+  await h.tick();
+  h.rules = file(DOORS, WINDOWS);
+  await h.tick();
+  assert.equal(h.engine.state.items["request:1"].watchId, "requests:doors+windows");
+  h.end("error");
+  for (let i = 0; i < 4; i += 1) await h.tick();
+  assert.equal(h.started.length, 2, "its retry is not forgotten");
+  h.desk.listed = [];
+  h.end();
+  await h.tick();
+  assert.equal(status(h, 1), "done");
+});
+
+test("open work that no feed lists any more is done, and does not keep its slot", async () => {
+  for (const outcome of ["ok", "error"]) {
+    const h = desk({ parts: naming });
+    h.desk.listed = [1];
+    await h.tick();
+    h.desk.listed = [2]; // over at the same moment as the rules change, so no feed ever takes it
+    h.rules = file(DOORS, WINDOWS);
+    h.end(outcome);
+    for (let i = 0; i < 3; i += 1) await h.tick();
+    assert.equal(status(h, 1), "done");
+    assert.match(h.started[1].message, /example\/2/, "the slot is free");
+    assert.deepEqual(h.paused(), []);
+  }
+});
+
+test("open work without a feed while the system does not answer has an end too, and a person is told", async () => {
+  const h = desk({ settings: { jobTimeoutSeconds: 600 }, parts: naming });
+  h.desk.listed = [1];
+  await h.tick();
+  h.desk.down = true;
+  h.rules = file(DOORS, WINDOWS);
+  h.end();
+  for (let i = 0; i < 12; i += 1) await h.tick();
+  assert.equal(status(h, 1), "stuck");
+  assert.ok(h.paused().some((t) => /does not tell me whether the work is done/.test(t)));
+  h.desk.down = false;
+  h.desk.listed = [];
+  await h.tick();
+  assert.equal(status(h, 1), "done");
+});
+
+test("stuck work ends when its rule no longer covers it", async () => {
+  let covers = true;
+  const h = desk({ settings: { maxAttempts: 1 }, parts: (d) => ({ ...naming(d), covers: () => covers }) });
+  h.desk.listed = [1];
+  await h.tick();
+  h.end();
+  for (let i = 0; i < 4; i += 1) await h.tick();
+  assert.equal(status(h, 1), "stuck");
+  covers = false;
+  h.desk.listed = [];
+  h.desk.down = true;
+  h.rules = file(WINDOWS, DOORS);
+  await h.tick();
+  assert.equal(status(h, 1), "done");
+});
+
+test("work that is no longer open ends with its run again", async () => {
+  const h = desk();
+  h.desk.listed = [{ id: 1, more: { open: true } }];
+  await h.tick();
+  h.desk.listed = [];
+  h.end();
+  await h.tick();
+  h.desk.listed = [{ id: 1, rev: "b" }];
+  await h.tick();
+  h.end();
+  await h.tick();
+  assert.deepEqual([status(h, 1), h.engine.state.items["request:1"].round, h.started.length], ["done", 2, 2]);
+  assert.equal("open" in JSON.parse(h.saved).items["request:1"], false);
+});
