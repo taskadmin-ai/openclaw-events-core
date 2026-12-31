@@ -442,7 +442,7 @@ export function createEngine(deps) {
       const age = now() - (item.startedAt ?? now());
       if (item.outcome === undefined && !(item.runId && item.sessionKey)) {
         // The host started it without naming it, so nobody can ask how it went. It ends by time.
-        if (age >= timeout) item.outcome = "error";
+        if (age >= timeout || (item.startedAt ?? 0) < hostStartedAt) item.outcome = "error";
       } else if (item.outcome === undefined && item.runId && item.sessionKey) {
         let status = await deps.checkRun({ runId: item.runId, sessionKey: item.sessionKey }).catch(() => /** @type {const} */ ("unknown"));
         if (status === "running" && age >= timeout * STILL_RUNNING_FACTOR) status = "error";
@@ -660,7 +660,9 @@ export function createEngine(deps) {
       announce(id, { reportTo: p.reportTo, text: pauseMessage({ rule: p.rule, title: "Rule refused", reason: `${marked(p.text)}.`, next: `${p.rule ? "It keeps its place and goes on when it is repaired. " : ""}The other rules keep running.` }) });
     }
     resolve("rule:", current);
-    refused = new Set(loaded.problems.flatMap((p) => (p.rule ? [p.rule] : [])));
+    // A good rule can share its name with a refused one. It is not refused itself.
+    const good = new Set(loaded.rules.map((r) => r.name));
+    refused = new Set(loaded.problems.flatMap((p) => (p.rule && !good.has(p.rule) ? [p.rule] : [])));
   }
 
   function prune() {

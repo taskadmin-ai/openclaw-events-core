@@ -538,3 +538,24 @@ test("a start that the stop cuts off is no failed start", async () => {
   const item = JSON.parse(h.saved).items["doors:1"];
   assert.deepEqual([item.startFailures, item.notBefore, item.thread.messageId], [undefined, undefined, "m1"]);
 });
+
+test("a run without a name that a restart cut off does not wait out its time either", async () => {
+  const h = host(file(DOORS));
+  h.startWithoutId = true;
+  h.tracker.things = [door(1)];
+  await h.tick();
+  h.restart();
+  await h.tick(5000);
+  assert.equal(h.started.length, 2);
+});
+
+test("a good rule is not held by a refused one of the same name", async () => {
+  const h = host(file(DOORS, DOORS));
+  h.tracker.things = [door(1)];
+  await h.tick();
+  h.end("error");
+  h.rules = file(DOORS.replace("[door]", "[gate]"), DOORS);
+  await h.tick();
+  assert.deepEqual(Object.keys(h.engine.state.watches), ["thing_ready:doors:gate"]);
+  assert.equal(h.engine.state.items["doors:1"].status, "done");
+});

@@ -20,6 +20,7 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 
 - The Gateway gives a service five seconds to stop. A pass can take longer, so it has to give up when it is asked to. Check `stopping()` in every new loop. Reads end at the signal, writes finish.
 - After a restart OpenClaw does not take up a run that a plugin started, and answers for it as for one that still works. Compare the start of the run with the start of the process. A reload of the plugin is no restart: the run goes on.
+- OpenClaw answers the same for a run that had ended well just before the restart. When the engine had not noticed the end yet, a matter of seconds, that work is started once more. The task then says to look at what is already done. The session's messages would tell the two apart.
 - What is saved is read again later and turned into links, chat targets and the agent's task. `assertState()` checks it on load. Add a check there for every new field that ends up in one of those.
 - A rule can be named like something every object has, such as `constructor`. Use `Object.hasOwn` before reading a count by name.
 - Never run `git status`, `git ls-files`, `git diff` or `git add` in a checkout that someone less trusted can write. Git runs programs that the checkout's own config names. Look objects up with `git rev-parse`, with `GIT_ALLOW_PROTOCOL` set to nothing and `GIT_NO_LAZY_FETCH=1`.
