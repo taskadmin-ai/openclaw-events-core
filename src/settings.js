@@ -69,10 +69,11 @@ export function settingsReader(raw = {}, env = {}) {
 /** @typedef {ReturnType<typeof settingsReader>} SettingsReader */
 
 /**
- * The settings that every event plugin has.
- * @param {SettingsReader} reader @param {any} [raw]
+ * The settings that every event plugin has. How often to look depends on what the system
+ * allows, so the plugin says what is usual and what is the least.
+ * @param {SettingsReader} reader @param {any} [raw] @param {{ pollSeconds?: number, minPollSeconds?: number }} [usual]
  */
-export function commonSettings(reader, raw = {}) {
+export function commonSettings(reader, raw = {}, { pollSeconds = 60, minPollSeconds = 15 } = {}) {
   return {
     problems: reader.problems,
     rulesFile: reader.given("rulesFile"),
@@ -80,9 +81,9 @@ export function commonSettings(reader, raw = {}) {
     agentId: reader.given("agentId") ?? "main",
     model: raw.model === undefined ? "" : reader.given("model") ?? "",
     maxInFlight: reader.int("maxInFlight", 1, 1),
-    maxRunsPerRulePerDay: reader.int("maxRunsPerRulePerDay", 25, 1),
+    maxRunsPerRulePerDay: reader.int("maxRunsPerRulePerDay", 200, 1),
     maxAttempts: reader.int("maxAttempts", 3, 1),
-    pollSeconds: reader.int("pollSeconds", 60, 15),
+    pollSeconds: reader.int("pollSeconds", pollSeconds, minPollSeconds),
     jobTimeoutSeconds: reader.int("jobTimeoutSeconds", 3600, 60),
   };
 }

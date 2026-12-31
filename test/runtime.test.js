@@ -258,6 +258,10 @@ test("a setting that is given but cannot be used is a problem, never a silent de
   for (const [key, value] of [["maxInFlight", 0], ["pollSeconds", 5], ["jobTimeoutSeconds", "600"], ["maxAttempts", "three"], ["maxRunsPerRulePerDay", 0]]) {
     assert.match(problems({ [key]: value }), new RegExp(`${key} must be a whole number of at least`), `${key}: ${JSON.stringify(value)}`);
   }
+  const quick = (raw) => commonSettings(settingsReader(raw), raw, { pollSeconds: 10, minPollSeconds: 5 });
+  assert.equal(read({}).maxRunsPerRulePerDay, 200, "high enough to stop only a runaway");
+  assert.deepEqual([read({}).pollSeconds, quick({}).pollSeconds, quick({ pollSeconds: 5 }).pollSeconds], [60, 10, 5]);
+  assert.match(quick({ pollSeconds: 4 }).problems.join(), /pollSeconds must be a whole number of at least 5/);
   assert.match(problems({ requireCommittedRules: "false" }), /requireCommittedRules must be true or false/);
   assert.match(problems({ agentId: "${AGENT}" }), /agentId is set but has no usable value/);
   assert.match(problems({ model: "${MODEL}" }), /model is set but has no usable value/);
