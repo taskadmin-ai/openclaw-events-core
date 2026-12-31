@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+The part of a plugin that knows one system is now called an adapter, and it can do more. Everything new is optional.
+
+- An adapter can ask one question for several rules, each at its own pace. It can say that work is done when the system says so, put something up while a run works, take a notice to a second place, group and order work, and take over a state from before. That file is kept next to the new one.
+- A limit on rounds can depend on the event.
+- Fixed: clearing the problems of one question could clear those of another one whose ID begins the same way, and they were then posted again.
+
+**To change in a plugin:** `createSource` is now `createAdapter`, the `source` of `createEngine` is now `adapter`, and the type `Source` is now `Adapter`. The state file of 0.1 is read as it is.
+
 ## 0.1.1
 
 - A run that ends well just before a restart of the Gateway is no longer started a second time. A planned restart waits for running work and follows within a second of its end, before the plugin has looked again. Afterwards OpenClaw answers for such a run as for one that still works, so it was taken for one that the restart cut off. The plugin now asks the run's session how it ended. That also covers a process that was killed.

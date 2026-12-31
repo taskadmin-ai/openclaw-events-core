@@ -520,7 +520,7 @@ test("a run that a restart of the Gateway cut off is tried again at once", async
   h.restart();
   await h.tick(5000);
   assert.equal(h.started.length, 2);
-  assert.match(h.started[1].message, /attempt 2\)\.\nAn earlier try broke off\. Look at what it has already done/);
+  assert.match(h.started[1].message, /attempt 2\)\.\nAn earlier try did not finish this\. Look at what it has already done/);
   assert.equal(h.sent.length, 1);
   assert.doesNotMatch(h.started[0].message, /An earlier try/);
   await h.tick();
@@ -625,4 +625,38 @@ test("a good rule is not held by a refused one of the same name", async () => {
   await h.tick();
   assert.deepEqual(Object.keys(h.engine.state.watches), ["thing_ready:doors:gate"]);
   assert.equal(h.engine.state.items["doors:1"].status, "done");
+});
+
+test("a run that ends well while its rule is refused or gone is done", async () => {
+  for (const rules of [file(DOORS.replace("kinds: [door]", "kinds: [door]\n    colour: red")), file(WINDOWS)]) {
+    const h = host(file(DOORS));
+    h.tracker.things = [door(1)];
+    await h.tick();
+    h.rules = rules;
+    await h.tick(5000);
+    h.end();
+    await h.tick(5000);
+    assert.equal(h.engine.state.items["doors:1"].status, "done");
+    assert.ok(h.logs.some((l) => /: done doors T-1/.test(l)), "and not given up on");
+    h.rules = file(DOORS.replace("Open it", "Open it now"));
+    if (rules === file(WINDOWS)) continue;
+    await h.tick();
+    await h.tick();
+    assert.equal(h.started.length, 1);
+  }
+});
+
+test("a start without usable rules forgets nothing", async () => {
+  const h = host(file(DOORS));
+  await h.tick();
+  const { watches } = JSON.parse(h.saved);
+  h.noRules = true; // the file cannot be used on the first pass, and there is no last good copy
+  h.boot();
+  await h.tick();
+  assert.deepEqual(JSON.parse(h.saved).watches, watches);
+  h.noRules = false;
+  h.tracker.things = [door(1)];
+  await h.tick();
+  assert.equal(h.engine.state.watches["thing_ready:doors:door"].since, watches["thing_ready:doors:door"].since);
+  assert.equal(h.started.length, 1);
 });

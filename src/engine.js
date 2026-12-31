@@ -1,5 +1,5 @@
 // The engine: decides what starts, when it counts as finished, and what is announced. It
-// knows no system by name. What to look for comes from a source, and all I/O is passed in, so
+// knows no system by name. What is special about a system comes from its adapter, and all I/O is passed in, so
 // every rule here can be tested without a network or a Gateway.
 
 import { RateLimited, SourceError } from "./errors.js";
@@ -12,65 +12,176 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  */
 
 /**
- * A piece of work that a source found.
+ * A piece of work that an adapter found.
  *
  * `key` names the thing the work is about, for as long as it exists. `revision` names this
  * occasion: the same thing with a new revision is a new round. `label` and `url` are shown and
  * saved, so they hold nothing but IDs. `title` is outside text, for display only: it is
  * neither saved nor given to the agent. `at` is when this revision came about: never earlier
  * than the moment the thing began to wait again, because work from before a run started counts
- * as seen by that run. Older work goes first. `bounced` says that the thing was away only for a moment before it came back.
- * `data` is the source's own, saved with the work and handed back to it.
+ * as seen by that run. Older work goes first. `bounced` says that the thing was away only for a
+ * moment before it came back. `data` is the adapter's own, saved with the work and handed back
+ * to it.
+ *
+ * Four more, for systems where a revision does not say everything:
+ * - `open`: it waits for as long as it is listed, and is done when it is not. For work that ends
+ *   when the system says so, whatever the run did, see `standing`. The revision plays no part.
+ * - `unsolved`: that it is still listed after its last round is reason enough to say that the
+ *   limit is reached.
+ * - `quiet`: it is there, and counts as seen, but there is nothing to do about it now.
+ * - `scope`: the part of the system it is in, for a problem that `confirm` finds with that part.
  *
  * @template {object} F
  * @typedef {{
  *   key: string, event: string, rule: import("./rules.js").Rule<F>, revision: string,
  *   url: string, label: string, at: number, bounced?: boolean, title?: string, data?: Record<string, any>,
+ *   open?: boolean, unsolved?: boolean, quiet?: boolean, scope?: string,
  * }} Candidate
  */
 
 /**
- * What a source has to say about a rule that cannot work as written, or that finds more than
+ * What an adapter has to say about a rule that cannot work as written, or that finds more than
  * can be read. Announced once, and forgotten when a later poll does not repeat it. Names in
- * `reason` stand in backticks.
- * @typedef {{ id: string, title?: string, reason: string, next?: string }} WatchProblem
+ * `reason` stand in backticks, and the rest of it is made safe to show. With `safe` it has been
+ * made so already. An empty `next` leaves that line out. `general` is for a problem that is not
+ * about one rule.
+ * @typedef {{ id: string, title?: string, reason: string, next?: string, safe?: boolean, general?: boolean }} WatchProblem
  */
 
 /**
- * What the engine remembers for a source about one rule. `since` is when the rule went live
- * as it is now. `data` belongs to the source and has to survive JSON. The engine does not look
- * into it, so a source checks what it takes from there before it uses it in a question.
+ * What the engine remembers for an adapter about one feed. `since` is when it went live as it
+ * is now. `data` belongs to the adapter and has to survive JSON. The engine does not look into
+ * it, so an adapter checks what it takes from there before it uses it in a question.
  * @typedef {{ since: number, rule: string, data: Record<string, any> }} Watch
  */
 
 /**
- * The part that knows one system. Everything a plugin adds to the engine.
+ * What a poll gets to know. `pass` is the number of this pass, the same for everything that
+ * happens in it. `isHandled` says whether a revision has had its run. `items` are all pieces of
+ * work that are known, to look at and not to change.
+ * @typedef {{
+ *   now: number, pass: number, fresh: boolean, watch: Watch, isHandled(key: string, revision: string): boolean, items: ReadonlyArray<Readonly<Item>>,
+ * }} PollContext
+ */
+
+/**
+ * One question that is asked again and again. `id` names what it looks for. When it changes,
+ * that starts afresh, so it holds every setting that decides what matches, and not the
+ * instructions. `rule` hears about problems with it. `everySeconds` is for a feed that needs
+ * its own pace.
  *
- * - `watchId` names what a rule looks for. When it changes, the rule starts afresh, so it holds
- *   every setting that decides what matches, and not the instructions.
- * - `poll` returns all work that waits for a rule now. Work that is missing from the answer is
- *   no longer waiting, so a list that could not be read in full has to throw. It may change
- *   `watch.data`. `isHandled` says whether a revision has had its run.
- * - `confirm` asks about one piece of work just before it starts, with a call that does not
- *   depend on a search index. It returns the work, or undefined when it is off.
- * - `facts` are the lines of the agent's task that say what happened: links, IDs and numbers
- *   that matched a strict pattern, and never free text from the system.
- * - `isUrl` and `isLabel` recognize the source's own links and labels. Saved ones are checked
- *   with them.
+ * `poll` returns all work that waits now. Work that is missing from the answer is no longer
+ * waiting, so a list that could not be read in full has to throw. It may change `watch.data`.
+ * The key of a piece of work belongs to one feed. Two feeds must not list the same one.
  *
  * @template {object} F
  * @typedef {{
+ *   id: string, rule: import("./rules.js").Rule<F>, everySeconds?: number,
+ *   poll(context: PollContext): Promise<{ candidates: Candidate<F>[], problems?: WatchProblem[] }>,
+ * }} Feed
+ */
+
+/**
+ * How things stand with work that ends when the system says so:
+ * - `done`: it is over, whatever the run did or still does.
+ * - `open`: it still waits. A run that has ended did not do it.
+ * - `wait`: nothing new is known in this pass.
+ * - `unknown`: the system was asked and does not say.
+ * @typedef {"done" | "open" | "wait" | "unknown"} Standing
+ */
+
+/** @typedef {"limit" | "failed" | "unknown"} PauseKind why work on something stops: too many rounds, too many failed tries, or no answer from the system */
+
+/**
+ * The part that knows one system. It brings what is special about it, and the engine does the
+ * rest: when a run starts, retries, limits, threads, notices and what is saved.
+ *
+ * Every adapter has:
+ *
+ * - What to look for. Either `watchId` and `poll`, one question for each rule, with the meaning
+ *   that a feed gives to its ID and its poll. Or `feeds`, any number of questions for all rules
+ *   together, with `covers`: whether a rule, as it is now, still looks for a piece of work.
+ *   `feeds` is asked when the rules change, which is also the time to forget what belonged to
+ *   the old ones.
+ * - `confirm` asks about one piece of work just before it starts, with a call that does not
+ *   depend on a search index. It returns the work, or undefined when it is off. With `aside` it
+ *   is left alone for now without counting as handled, and a `problem` is announced for its
+ *   scope. `data` is what the feed remembers.
+ * - `facts` are the lines of the agent's task that say what happened: links, IDs and numbers
+ *   that matched a strict pattern, and never free text from the system.
+ * - `isUrl` and `isLabel` recognize the system's own links and labels. Saved ones are checked
+ *   with them.
+ *
+ * The rest is optional. An adapter without it has work that ends with its run.
+ *
+ * - `place` is how to say where something is: "on Tracker". It is "in" and the name otherwise.
+ *   `untrusted` replaces the last line of the task.
+ * - `rank` orders what waits, lower first. Without it the rule with the fewest runs today goes
+ *   first, and then the oldest work.
+ * - `lane` names a lane for an event. Of all work in one lane, only one runs at a time.
+ * - `newThread` says that work gets a new opening message although it has a thread.
+ * - `standing` corrects what the engine makes of `open` work. The engine goes by the last poll
+ *   of the feed: listed is `open`, no longer listed is `done`, not polled in this pass is
+ *   `wait`, and a feed that fails is `unknown`. When a feed gets another ID, its open work goes
+ *   on with the feed that lists it now. An adapter that knows better says so, for
+ *   example when its list was longer than what it could read. For other work the engine passes
+ *   undefined, and undefined as the answer means that the end of the run decides.
+ * - `stillWanted` is asked before a retry. When it says false there is nothing left to retry,
+ *   and if it shows up again it is new.
+ * - `settled` hears that a piece of work needs no run any more, and may note that in the feed's
+ *   data.
+ * - `started` hears that a run has started. What it returns is kept and given to `ended` once
+ *   the work is over, not between two tries. When `ended` throws, it is asked again in a minute.
+ * - `lastRoundOver` is asked after the last round that the limit allows. True has the limit
+ *   announced at once and not only when the thing comes back. Undefined is asked again in a
+ *   minute, and so is an answer that throws.
+ * - `words` replaces what is said when work on something stops.
+ * - `note` makes a second notice for another place than the channel, and `deliver` takes it
+ *   there. It throws to be asked again later. `isNote` recognizes a saved one.
+ * - `isData` checks what was saved with a piece of work.
+ * - `upgrade` gets a saved state from before the plugin used this package, and turns it into
+ *   one of this package's. It returns any other state as it is. The file from before is kept
+ *   next to the new one, so that the version from before can be installed again.
+ *
+ * @template {object} F
+ * @typedef {AdapterBase<F> & (
+ *   { watchId(rule: import("./rules.js").Rule<F>): string,
+ *     poll(rule: import("./rules.js").Rule<F>, context: PollContext): Promise<{ candidates: Candidate<F>[], problems?: WatchProblem[] }>,
+ *     feeds?: undefined, covers?: undefined } |
+ *   { feeds(rules: import("./rules.js").Rule<F>[]): Feed<F>[],
+ *     covers(rule: import("./rules.js").Rule<F>, item: Readonly<Item>): boolean,
+ *     watchId?: undefined, poll?: undefined }
+ * )} Adapter
+ */
+
+/**
+ * @template {object} F
+ * @typedef {{
  *   system: string,
- *   watchId(rule: import("./rules.js").Rule<F>): string,
- *   poll(rule: import("./rules.js").Rule<F>, context: { now: number, fresh: boolean, watch: Watch, isHandled(key: string, revision: string): boolean }):
- *     Promise<{ candidates: Candidate<F>[], problems?: WatchProblem[] }>,
- *   confirm(candidate: Candidate<F>): Promise<Candidate<F> | undefined>,
+ *   confirm(candidate: Candidate<F>, context: { now: number, retry: boolean, data: Record<string, any> }): Promise<Candidate<F> | { aside: true, problem?: WatchProblem } | undefined>,
  *   openingMessage(candidate: Candidate<F>): string,
  *   followUpMessage(candidate: Candidate<F>, round: number): string,
  *   facts(candidate: Candidate<F>, run: { round: number, attempt: number }): string[],
  *   isUrl(url: string): boolean,
  *   isLabel(label: string): boolean,
- * }} Source
+ *   place?: string,
+ *   untrusted?: string,
+ *   rank?(candidate: Candidate<F>, item: Readonly<Item> | undefined): number,
+ *   lane?(event: string): string | undefined,
+ *   newThread?(candidate: Candidate<F>, thread: { openedAt: number, now: number }): boolean,
+ *   standing?(item: Readonly<Item>, usual: Standing | undefined): Standing | undefined,
+ *   stillWanted?(item: Readonly<Item>): boolean,
+ *   settled?(item: Readonly<Item>, data: Record<string, any>): void,
+ *   started?(item: Readonly<Item>): Promise<Record<string, any> | undefined>,
+ *   ended?(item: Readonly<Item>, mark: Record<string, any>): Promise<void>,
+ *   lastRoundOver?(item: Readonly<Item>): Promise<boolean | undefined>,
+ *   words?(item: Readonly<Item>, stop: { kind: PauseKind, count: number }): { reason?: string, title?: string, next?: string },
+ *   note?(item: Readonly<Item>, stop: { id: string, reason: string }): Record<string, any> | undefined,
+ *   deliver?(note: Record<string, any>, notice: { at: number }): Promise<void>,
+ *   isNote?(note: any): boolean,
+ *   isData?(item: any): boolean,
+ *   upgrade?(state: any): any,
+ * }} AdapterBase
  */
 
 /**
@@ -82,20 +193,25 @@ import { count, errorText, handoff, label as asLabel, marked, pauseMessage, plur
  * One piece of work as it is saved. `round` counts the runs it has had, `attempt` the tries of
  * the current run. `handled` is the revision that needs no run any more. `again` says that it
  * came back during the run in a way that earns another one. `yielded` says that the run went on
- * under another ID, to wait for its own subagents.
+ * under another ID, to wait for its own subagents. `answered` says that the system called it
+ * done while the run still worked. `stuck` work waits for a person or for the system. `open` is
+ * the candidate's. `mark` is what `started` returned. `limitCheck` says that `lastRoundOver`
+ * has to be asked.
  *
  * @typedef {{
  *   key: string, event: string, rule: string, watchId: string, label: string, url: string, revision: string, at: number,
- *   status: "active" | "retry" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
+ *   status: "active" | "retry" | "stuck" | "done", round: number, attempt: number, doneAt: number, data?: Record<string, any>,
  *   seenAt?: number, startedAt?: number, endedAt?: number, outcome?: "ok" | "error", runId?: string, sessionKey?: string,
  *   reportTo?: ReportTo, thread?: Thread, openedFor?: string, toldBounce?: boolean, again?: boolean, yielded?: boolean, handled?: string, startFailures?: number, notBefore?: number,
+ *   openedAt?: number, answered?: boolean, mark?: Record<string, any>, limitCheck?: boolean, followUpAt?: number, open?: boolean,
  * }} Item
  */
 
 /**
- * A limit or failure to announce.
- * @typedef {{ text: string, log?: string, reportTo?: ReportTo }} NewNotice
- * @typedef {NewNotice & { at: number, seenAt: number, tries: number, nextTry: number, sent: boolean }} Notice
+ * A limit or failure to announce. `watch` is the feed it is about, for a problem with one.
+ * `note` is for the adapter's second place. `sent` and `noted` say where it has arrived.
+ * @typedef {{ text: string, log?: string, reportTo?: ReportTo, note?: Record<string, any>, watch?: string }} NewNotice
+ * @typedef {NewNotice & { at: number, seenAt: number, tries: number, nextTry: number, sent: boolean, noted?: boolean }} Notice
  */
 
 /**
@@ -125,6 +241,11 @@ const OUTAGE_NOTICE_MS = 10 * MINUTE;
 const LATE_POLLS = 3;
 /** A run that still works after this many job timeouts is given up on. */
 const STILL_RUNNING_FACTOR = 3;
+/**
+ * A system's own list can lag behind what was done. Work that is still listed this long after
+ * its run has ended counts as not done.
+ */
+const SETTLE_MS = 2 * MINUTE;
 /** How long a session is asked about a run from before a restart, while the host cannot say yet. A host takes seconds to start. */
 const ASK_SESSION_MS = 5 * MINUTE;
 
@@ -141,9 +262,9 @@ export function emptyState() {
  * saved is used later for links, chat targets and the agent's task, so a value of the wrong
  * kind there must not be acted on. Throws with the place of the first problem.
  *
- * @param {any} state @param {{ isUrl(url: string): boolean, isLabel(label: string): boolean }} source @returns {asserts state is State}
+ * @param {any} state @param {Pick<AdapterBase<any>, "isUrl" | "isLabel" | "isNote" | "isData">} adapter @returns {asserts state is State}
  */
-function assertState(state, { isUrl, isLabel }) {
+function assertState(state, adapter) {
   /** @param {boolean} ok @param {string} where */
   const need = (ok, where) => {
     if (!ok) throw new Error(`the saved state cannot be used: ${where} is not what this plugin writes. Repair or remove the state file`);
@@ -162,11 +283,12 @@ function assertState(state, { isUrl, isLabel }) {
     need(isMap(item) && item.key === key, at);
     for (const part of ["event", "rule", "watchId", "label", "revision"]) need(typeof item[part] === "string" && !/[\r\n]/.test(item[part]), `\`${part}\` of ${at}`);
     need(/^[a-z][a-z0-9_]{0,63}$/.test(item.event), `the event of ${at}`);
-    need(item.label.length <= 200 && isLabel(item.label), `the label of ${at}`);
-    need(["active", "retry", "done"].includes(item.status), `the status of ${at}`);
-    need(typeof item.url === "string" && !/[\s<>|]/.test(item.url) && isUrl(item.url), `the link of ${at}`);
+    need(item.label.length <= 400 && adapter.isLabel(item.label), `the label of ${at}`);
+    need(["active", "retry", "stuck", "done"].includes(item.status), `the status of ${at}`);
+    need(typeof item.url === "string" && !/[\s<>|]/.test(item.url) && adapter.isUrl(item.url), `the link of ${at}`);
     need(isCount(item.round) && isCount(item.attempt), `a number of ${at}`);
-    need(item.data === undefined || isMap(item.data), `the data of ${at}`);
+    need((item.data === undefined || isMap(item.data)) && (adapter.isData?.(item) ?? true), `the data of ${at}`);
+    need(item.mark === undefined || isMap(item.mark), `the mark of ${at}`);
     need(item.reportTo === undefined || isReportTo(item.reportTo), `the channel of ${at}`);
     need(item.thread === undefined || (isMap(item.thread) && ["slack", "discord"].includes(item.thread.channel) && /^[\w.:-]{1,80}$/.test(String(item.thread.messageId)) && /^channel:[A-Za-z0-9]{1,40}$/.test(String(item.thread.target))), `the thread of ${at}`);
   }
@@ -174,6 +296,7 @@ function assertState(state, { isUrl, isLabel }) {
     const at = `the notice ${JSON.stringify(id).slice(0, 80)}`;
     need(isMap(notice) && typeof notice.text === "string", at);
     need(notice.reportTo === undefined || isReportTo(notice.reportTo), `the channel of ${at}`);
+    need(notice.note === undefined || (isMap(notice.note) && adapter.isNote?.(notice.note) === true), `the note of ${at}`);
   }
 }
 
@@ -181,10 +304,10 @@ function assertState(state, { isUrl, isLabel }) {
  * @template {object} F
  * @param {{
  *   id: string,
- *   source: Source<F>,
- *   settings: Pick<import("./settings.js").CommonSettings, "maxInFlight" | "maxRunsPerRulePerDay" | "maxAttempts" | "pollSeconds" | "jobTimeoutSeconds"> & { maxRounds: number },
+ *   adapter: Adapter<F>,
+ *   settings: Pick<import("./settings.js").CommonSettings, "maxInFlight" | "maxRunsPerRulePerDay" | "maxAttempts" | "pollSeconds" | "jobTimeoutSeconds"> & { maxRounds: number | ((event: string) => number) },
  *   rulesStore: { refresh(): Promise<LoadedRules<F>> },
- *   store: { load(): Promise<Partial<State>>, save(state: State): Promise<void> },
+ *   store: { load(): Promise<Partial<State>>, save(state: State): Promise<void>, keep?(): Promise<void> },
  *   send: (message: { channel: string, target: string, text: string, threadId?: string }) => Promise<{ messageId: string }>,
  *   sessionKeyFor: (reportTo: { channel: string, id: string }, messageId: string) => string,
  *   startRun: (run: { sessionKey: string, message: string, idempotencyKey: string }) => Promise<{ runId?: string }>,
@@ -195,6 +318,7 @@ function assertState(state, { isUrl, isLabel }) {
  *   now?: () => number,
  *   stopping?: () => boolean,
  *   hostStartedAt?: number,
+ *   settleMs?: number,
  * }} deps `id` is the plugin's ID. It starts every log line and names every run. `hostStartedAt` is
  *   when the process started that carries the runs. A run from before that is over, and the host
  *   has forgotten how it ended. `endedWell` asks the run's session instead, and throws while it
@@ -203,8 +327,10 @@ function assertState(state, { isUrl, isLabel }) {
 export function createEngine(deps) {
   /** @typedef {import("./rules.js").Rule<F>} R */
   /** @typedef {Candidate<F>} C */
-  const { id: pluginId, source, settings, now = Date.now, hostStartedAt = 0 } = deps;
-  const { system } = source;
+  const { id: pluginId, adapter, settings, now = Date.now, hostStartedAt = 0, settleMs = SETTLE_MS } = deps;
+  const { system } = adapter;
+  /** @param {string} event */
+  const maxRounds = (event) => (typeof settings.maxRounds === "function" ? settings.maxRounds(event) : settings.maxRounds);
   const logger = {
     /** @param {string} m */ info: (m) => deps.logger.info(`${pluginId}: ${m}`),
     /** @param {string} m */ warn: (m) => deps.logger.warn(`${pluginId}: ${m}`),
@@ -220,9 +346,17 @@ export function createEngine(deps) {
    */
   const stopping = deps.stopping ?? (() => false);
   /** Loaded on the first pass, before anything reads it. @type {State} */ let state;
-  /** Work that waits, by key. Rebuilt from every good poll. @type {Map<string, C>} */
+  /** What is polled, made anew when the rules change. @type {Feed<F>[] | undefined} */ let feeds;
+  /** Work that waits, by key, and the feed it came from. Rebuilt from every good poll. @type {Map<string, C & { feed: string }>} */
   const queue = new Map();
-  let nextPoll = 0;
+  /** All that the last good poll of each feed has found. @type {Map<string, Map<string, C>>} */
+  const listed = new Map();
+  /** The pass of that poll. @type {Map<string, number>} */
+  const listedIn = new Map();
+  /** When each feed is polled next. @type {Map<string, number>} */
+  const nextPoll = new Map();
+  /** The number of this pass. */
+  let pass = 0;
   /** Calls that fail at the moment, by watch, and since when. @type {Map<string, Failing<F>>} */
   const failing = new Map();
   /** Work that could not start is left alone until then. @type {Map<string, number>} */
@@ -248,7 +382,7 @@ export function createEngine(deps) {
       return;
     }
     logger.warn(notice.log ?? notice.text.replace(/\n/g, " "));
-    state.notices[id] = { ...notice, at: now(), seenAt: now(), tries: 0, nextTry: 0, sent: !notice.reportTo };
+    state.notices[id] = { ...notice, at: now(), seenAt: now(), tries: 0, nextTry: 0, sent: !notice.reportTo, ...(notice.note ? { noted: false } : {}) };
   }
 
   /**
@@ -261,50 +395,97 @@ export function createEngine(deps) {
     }
   }
 
+  /**
+   * The same for the problems with one feed. The ID of a feed can begin with that of another
+   * one, so it is compared as a whole. A notice from version 0.1 does not name its feed.
+   * @param {string} watchId @param {Set<string>} [except]
+   */
+  function resolveWatch(watchId, except = new Set()) {
+    for (const [id, notice] of Object.entries(state.notices)) {
+      const mine = notice.watch === undefined ? id.startsWith(`watch:${watchId}:`) : notice.watch === watchId;
+      if (mine && !except.has(id)) delete state.notices[id];
+    }
+  }
+
   /** Posts what has not arrived yet, and returns what still has not. */
   async function flushNotices() {
     /** @type {string[]} */ const undelivered = [];
+    /** @param {Notice} n */
+    const arrived = (n) => n.sent && n.noted !== false;
     for (const [id, notice] of Object.entries(state.notices)) {
-      if (notice.sent) continue;
-      const { reportTo } = notice;
-      // A stop before or during the delivery is no failed try: nothing is logged, and the
-      // notice is not made to wait. It is delivered on the first pass after the restart.
-      if (reportTo && now() >= notice.nextTry && !stopping()) {
-        try {
-          await deps.send({ channel: reportTo.channel, target: `channel:${reportTo.id}`, text: notice.text });
-          notice.sent = true;
-        } catch (err) {
-          if (!stopping()) {
-            notice.tries += 1;
-            notice.nextTry = now() + Math.min(60, 2 ** notice.tries) * MINUTE;
-            logger.warn(`could not post notice ${id}: ${errorText(err)}`);
+      if (arrived(notice)) continue;
+      const { reportTo, note } = notice;
+      // Tracked apart, so a failure in one place does not repeat the message in the other.
+      /** @type {Array<["sent" | "noted", string, () => Promise<unknown>]>} */
+      const places = [
+        ["sent", "post", async () => reportTo && deps.send({ channel: reportTo.channel, target: `channel:${reportTo.id}`, text: notice.text })],
+        ["noted", "deliver the note for", async () => note && adapter.deliver?.(note, { at: notice.at })],
+      ];
+      if (now() >= notice.nextTry && !stopping()) {
+        let cutShort = false;
+        for (const [flag, what, act] of places) {
+          if (flag === "sent" ? notice.sent : notice.noted !== false) continue;
+          // A stop before or during a delivery is no failed try: nothing is logged, and the
+          // notice is not made to wait. It is delivered on the first pass after the restart.
+          if (stopping()) {
+            cutShort = true;
+            break;
           }
+          try {
+            await act();
+            notice[flag] = true;
+          } catch (err) {
+            if (stopping()) {
+              cutShort = true;
+              break;
+            }
+            logger.warn(`could not ${what} notice ${id}: ${errorText(err)}`);
+          }
+          await save();
         }
-        await save();
+        if (!cutShort && !arrived(notice)) {
+          notice.tries += 1;
+          notice.nextTry = now() + Math.min(60, 2 ** notice.tries) * MINUTE;
+        }
       }
-      if (!notice.sent) undelivered.push(`notice not delivered: ${id}`);
+      if (!arrived(notice)) undelivered.push(`notice not delivered: ${id}`);
     }
     return undelivered;
   }
 
+  /** What is said when work on something stops, unless the adapter has better words. @type {Record<PauseKind, (n: number) => { reason: string, title?: string }>} */
+  const WORDS = {
+    limit: (n) => ({ reason: `I've had ${count(n, "run")} on this, which is the limit, so I won't start on it again.` }),
+    failed: (n) => ({ reason: `My run failed ${count(n, "time")}.`, title: "Failed" }),
+    unknown: () => ({ reason: `My run has ended, but ${system} does not tell me whether the work is done. I've stopped waiting for an answer.` }),
+  };
+
   /**
    * A limit or failure on one piece of work.
-   * @param {string} id @param {Item} item @param {R | undefined} rule @param {string} reason @param {string} [title]
+   * @param {string} id @param {Item} item @param {R | undefined} rule @param {PauseKind} kind @param {number} n
+   * @param {string} [instead] a reason that fits better than the usual one
    */
-  function pauseItem(id, item, rule, reason, title) {
+  function pauseItem(id, item, rule, kind, n, instead) {
+    const words = { next: "To continue, ask me here to look at it.", ...WORDS[kind](n), ...adapter.words?.(item, { kind, count: n }) };
+    const reason = instead ?? words.reason;
+    const note = adapter.note?.(item, { id, reason });
     announce(id, {
       reportTo: rule?.reportTo ?? item.reportTo,
-      text: pauseMessage({ rule: item.rule, where: asLabel(item.label), url: item.url, reason, title, next: "To continue, ask me here to look at it." }),
+      text: pauseMessage({ rule: item.rule, where: asLabel(item.label), url: item.url, reason, title: words.title, next: words.next }),
       log: `${item.rule}: ${item.label}: ${reason}`,
+      ...(note ? { note } : {}),
     });
   }
+
+  /** @param {Item} item @param {R | undefined} rule */
+  const announceLimit = (item, rule) => pauseItem(`rounds:${item.key}:${maxRounds(item.event)}`, item, rule, "limit", maxRounds(item.event));
 
   // ---- polling ----
 
   /** Whether a revision needs no run: it had one, or its work is at the limit. @param {string} key @param {string} revision */
   function isHandled(key, revision) {
     const item = state.items[key];
-    return item !== undefined && item.status === "done" && (item.handled === revision || item.round >= settings.maxRounds);
+    return item !== undefined && item.status === "done" && (item.handled === revision || item.round >= maxRounds(item.event));
   }
 
   /**
@@ -338,15 +519,15 @@ export function createEngine(deps) {
     await say(item.thread, "It left and came back while I was on it. That does not start a second run. If you want one, do the same again when I'm done.", item.label);
   }
 
-  /** @param {R} rule */
-  async function pollRule(rule) {
-    const watchId = source.watchId(rule);
+  /** @param {Feed<F>} feed */
+  async function pollFeed(feed) {
+    const { id: watchId, rule } = feed;
     const known = state.watches[watchId];
     // On a copy, so a poll that fails halfway leaves no trace.
     /** @type {Watch} */ const watch = known ? structuredClone(known) : { since: now(), rule: rule.name, data: {} };
     let result;
     try {
-      result = await source.poll(rule, { now: now(), fresh: !known, watch, isHandled });
+      result = await feed.poll({ now: now(), pass, fresh: !known, watch, isHandled, items: Object.values(state.items) });
     } catch (err) {
       if (stopping()) return; // a read that was cut off is no trouble with the system
       const limited = err instanceof RateLimited;
@@ -354,7 +535,7 @@ export function createEngine(deps) {
         since: failing.get(watchId)?.since ?? now(), rule, until: limited ? err.until : 0,
         reason: limited ? "rate limit" : err instanceof SourceError ? err.reason : "an unexpected answer",
       });
-      logger.warn(`poll failed (${rule.name}), nothing changed: ${errorText(err)}`);
+      logger.warn(`poll failed (${watchId}), nothing changed: ${errorText(err)}`);
       return;
     }
     failing.delete(watchId);
@@ -364,27 +545,41 @@ export function createEngine(deps) {
     for (const p of result.problems ?? []) {
       const id = `watch:${watchId}:${p.id}`;
       problems.add(id);
-      announce(id, { reportTo: rule.reportTo, text: pauseMessage({ rule: rule.name, title: p.title ?? "Nothing to watch", reason: marked(p.reason, 600), next: p.next ?? "Check the rule. The other rules keep running." }) });
+      announce(id, { reportTo: rule.reportTo, text: problemMessage(rule, p, "Nothing to watch"), watch: watchId });
     }
-    resolve(`watch:${watchId}:`, problems);
+    resolveWatch(watchId, problems);
 
-    const found = new Set(result.candidates.map((c) => c.key));
-    for (const [key, c] of queue) if (c.rule.name === rule.name && !found.has(key)) queue.delete(key);
-    for (const c of result.candidates) {
+    const found = new Map(result.candidates.map((c) => /** @type {[string, C]} */ ([c.key, c])));
+    listed.set(watchId, found);
+    listedIn.set(watchId, pass);
+    for (const [key, c] of queue) if (c.feed === watchId && !found.has(key)) queue.delete(key);
+    for (const c of found.values()) {
       const item = state.items[c.key];
       // The system still shows it, so its rounds and limits are kept. Stamped hourly at most.
       if (item && now() - (item.seenAt ?? 0) >= HOUR) item.seenAt = now();
-      if (item && sameWork(item, c)) await absorb(item, c);
-      else if (item && item.status !== "done" && item.revision !== c.revision) item.again = true;
-      if (item?.status === "active" || item?.status === "retry") continue;
-      if (item?.handled === c.revision) continue;
-      if (item && item.round >= settings.maxRounds) {
-        pauseItem(`rounds:${item.key}:${settings.maxRounds}`, item, rule, `I've had ${count(item.round, "run")} on this, which is the limit, so I won't start on it again.`);
+      // A key belongs to one feed, so the feed that lists it now is its feed. A shared question
+      // gets another ID when one of its rules changes, and its open work goes on under that.
+      if (item?.open && c.open) item.watchId = watchId;
+      if (item && !c.open) {
+        if (sameWork(item, c)) await absorb(item, c);
+        else if ((item.status === "active" || item.status === "retry") && item.revision !== c.revision) item.again = true;
+      }
+      if (item && item.status !== "done") continue;
+      const handled = !c.open && item?.handled === c.revision;
+      if (item && item.round >= maxRounds(c.event) && (!handled || c.unsolved)) {
+        announceLimit(item, c.rule);
         continue;
       }
-      queue.set(c.key, c);
+      if (handled || c.quiet) queue.delete(c.key);
+      else queue.set(c.key, { ...c, feed: watchId });
     }
   }
+
+  /** @param {R} rule @param {WatchProblem} p @param {string} title */
+  const problemMessage = (rule, p, title) => pauseMessage({
+    ...(p.general ? {} : { rule: rule.name }), title: p.title ?? title,
+    reason: p.safe ? p.reason : marked(p.reason, 600), next: p.next ?? "Check the rule. The other rules keep running.",
+  });
 
   /** One message per channel and cause, however many rules an outage touches. */
   function reportOutages() {
@@ -405,21 +600,30 @@ export function createEngine(deps) {
     resolve("system:", new Set(groups.keys()));
   }
 
+  /** @param {R[]} rules */
+  function makeFeeds(rules) {
+    feeds = adapter.feeds ? adapter.feeds(rules)
+      : rules.map((rule) => ({ id: adapter.watchId(rule), rule, poll: (context) => adapter.poll(rule, context) }));
+    failing.clear();
+    queue.clear();
+    listed.clear();
+    listedIn.clear();
+    nextPoll.clear();
+    return feeds;
+  }
+
   /**
    * After a change: forget what no rule watches any more, so a rule that returns starts afresh.
    * A rule that is only refused keeps its place. Repaired, it goes on where it was.
-   * @param {R[]} rules
    */
-  function pruneWatches(rules) {
-    const ids = new Set(rules.map((rule) => source.watchId(rule)));
+  function pruneWatches() {
+    const ids = new Set(feeds?.map((feed) => feed.id));
     for (const id of Object.keys(state.watches)) {
       if (ids.has(id) || refused.has(state.watches[id]?.rule ?? "")) continue;
       delete state.watches[id];
-      resolve(`watch:${id}:`);
+      resolveWatch(id);
     }
-    failing.clear();
-    queue.clear();
-    nextPoll = 0;
+    resolve("aside:"); // said again when it is still so
   }
 
   // ---- finishing ----
@@ -431,14 +635,75 @@ export function createEngine(deps) {
     item.attempt = 0;
     item.handled = item.revision;
     delete item.runId;
+    delete item.answered;
     queue.delete(item.key);
+    const data = state.watches[item.watchId]?.data;
+    if (data) adapter.settled?.(item, data);
+    if (adapter.lastRoundOver && !gaveUp && item.round >= maxRounds(item.event)) item.limitCheck = true;
     logger.info(`${gaveUp ? "gave up on" : "done"} ${item.rule} ${item.label}`);
   }
 
-  /** The rule an item belongs to, when it still looks for the same thing. @param {Item} item @param {Map<string, R>} ruleByName */
+  /** What the last good poll says about an item, if it still lists it. @param {Item} item */
+  const listing = (item) => listed.get(item.watchId)?.get(item.key);
+
+  /**
+   * How things stand with work that the system ends, or undefined when the end of its run decides.
+   * @param {Item} item @param {Map<string, R>} ruleByName @returns {Standing | undefined}
+   */
+  function standingOf(item, ruleByName) {
+    /** @type {Standing | undefined} */ const usual = !item.open ? undefined
+      : !feeds?.some((feed) => feed.id === item.watchId) ? withoutFeed(item, ruleByName)
+      : listedIn.get(item.watchId) === pass ? (listing(item) ? "open" : "done")
+      : failing.has(item.watchId) ? "unknown" : "wait";
+    return adapter.standing ? adapter.standing(item, usual) : usual;
+  }
+
+  /**
+   * The same for work whose feed is no longer there. A feed that lists it would have taken it
+   * over, so once each of them has been read and none has it, it is done. That must not be
+   * `wait` for good: the work would keep its slot, and nobody would hear of it.
+   * @param {Item} item @param {Map<string, R>} ruleByName @returns {Standing}
+   */
+  function withoutFeed(item, ruleByName) {
+    if (!ruleOf(item, ruleByName)) return "wait"; // its rule is gone too, and that is what ends it
+    if (feeds?.every((feed) => listedIn.has(feed.id))) return "done";
+    return failing.size > 0 ? "unknown" : "wait";
+  }
+
+  /** The rule an item belongs to now, when it still looks for the same thing. @param {Item} item @param {Map<string, R>} ruleByName */
   function ruleOf(item, ruleByName) {
-    const rule = ruleByName.get(item.rule);
-    return rule && source.watchId(rule) === item.watchId ? rule : undefined;
+    const rule = listing(item)?.rule ?? ruleByName.get(item.rule);
+    if (!rule) return undefined;
+    return (adapter.covers ? adapter.covers(rule, item) : adapter.watchId(rule) === item.watchId) ? rule : undefined;
+  }
+
+  /** Whether the run of an item is over, asked at the host. @param {Item} item */
+  async function lookAtRun(item) {
+    const timeout = settings.jobTimeoutSeconds * 1000;
+    const age = now() - (item.startedAt ?? now());
+    const cutOff = (item.startedAt ?? 0) < hostStartedAt;
+    /** @type {"ok" | "error" | undefined} */ let outcome;
+    if (!(item.runId && item.sessionKey)) {
+      // The host started it without naming it, so nobody can ask how it went. It ends by time.
+      if (age >= timeout || cutOff) outcome = "error";
+    } else {
+      let status = await deps.checkRun({ runId: item.runId, sessionKey: item.sessionKey }).catch(() => /** @type {const} */ ("unknown"));
+      if (status === "yielded") {
+        item.yielded = true; // saved, because a restart forgets under which ID it went on
+        status = "running";
+      }
+      if (status === "running" && age >= timeout * STILL_RUNNING_FACTOR) status = "error";
+      if (status === "unknown" && age >= timeout) status = "error";
+      if (status !== "ok" && cutOff) {
+        const ended = await beforeRestart({ ...item, runId: item.runId, sessionKey: item.sessionKey });
+        if (ended === undefined) return;
+        status = ended;
+      }
+      if (status === "ok" || status === "error") outcome = status;
+    }
+    if (!outcome) return;
+    item.outcome = outcome;
+    item.endedAt = now();
   }
 
   /**
@@ -471,47 +736,84 @@ export function createEngine(deps) {
 
   /** @param {Map<string, R>} ruleByName */
   async function settle(ruleByName) {
-    const timeout = settings.jobTimeoutSeconds * 1000;
     for (const item of Object.values(state.items)) {
       if (stopping()) return;
       if (item.status !== "active") continue;
-      const age = now() - (item.startedAt ?? now());
-      if (item.outcome === undefined && !(item.runId && item.sessionKey)) {
-        // The host started it without naming it, so nobody can ask how it went. It ends by time.
-        if (age >= timeout || (item.startedAt ?? 0) < hostStartedAt) item.outcome = "error";
-      } else if (item.outcome === undefined && item.runId && item.sessionKey) {
-        let status = await deps.checkRun({ runId: item.runId, sessionKey: item.sessionKey }).catch(() => /** @type {const} */ ("unknown"));
-        if (status === "yielded") {
-          item.yielded = true; // saved, because a restart forgets under which ID it went on
-          status = "running";
-        }
-        if (status === "running" && age >= timeout * STILL_RUNNING_FACTOR) status = "error";
-        if (status === "unknown" && age >= timeout) status = "error";
-        if (status !== "ok" && (item.startedAt ?? 0) < hostStartedAt) {
-          const ended = await beforeRestart({ ...item, runId: item.runId, sessionKey: item.sessionKey });
-          if (ended === undefined) continue;
-          status = ended;
-        }
-        if (status === "ok" || status === "error") item.outcome = status;
+      if (item.outcome === undefined) await lookAtRun(item);
+      const standing = standingOf(item, ruleByName);
+      // Remembered, because the thing can be back before the run has ended. That is then a new
+      // round, and not work that failed.
+      if (standing === "done") item.answered = true;
+      if (item.answered) {
+        // A run that still works keeps its slot until it ends, so that runs cannot stack up.
+        if (item.outcome !== undefined || !item.runId) finish(item);
+        continue;
       }
       if (item.outcome === undefined) continue;
-      item.endedAt = now();
-      if (item.outcome === "ok") {
+      // Done is done, whatever has become of its rule meanwhile.
+      if (standing === undefined && item.outcome === "ok") {
         finish(item);
         continue;
       }
+      const sinceEnd = now() - (item.endedAt ?? 0);
       const rule = ruleOf(item, ruleByName);
       if (!rule && refused.has(item.rule)) {
         item.status = "retry"; // it waits for its rule to be repaired
-      } else if (!rule) {
+        continue;
+      }
+      if (!rule) {
         // Its rule is gone or looks for something else now, so there is nothing to retry or announce.
         finish(item, { gaveUp: true });
-      } else if (item.attempt >= settings.maxAttempts) {
-        pauseItem(`failed:${item.key}:${item.revision}`, item, rule, `My run failed ${count(item.attempt, "time")}.`, "Failed");
-        finish(item, { gaveUp: true });
-      } else {
-        item.status = "retry";
+        continue;
       }
+      if (standing === "unknown") {
+        // The run is over and the system does not say whether the work is done. Waiting without
+        // an end would hold a slot without an end, so after a while a person is told.
+        if (sinceEnd < settings.jobTimeoutSeconds * 1000) continue;
+        pauseItem(`unknown:${item.key}:round-${item.round}`, item, rule, "unknown", item.round);
+        item.status = "stuck";
+        continue;
+      }
+      if (standing === "wait" || (standing === "open" && sinceEnd < settleMs)) continue;
+      if (item.attempt < settings.maxAttempts) {
+        item.status = "retry";
+        continue;
+      }
+      pauseItem(`failed:${item.key}:${standing ? `round-${item.round}` : item.revision}`, item, rule, "failed", item.attempt);
+      if (standing) item.status = "stuck";
+      else finish(item, { gaveUp: true });
+    }
+    // Stuck work is over once the system says so, or once its rule is gone.
+    for (const item of Object.values(state.items)) {
+      if (item.status !== "stuck") continue;
+      const standing = standingOf(item, ruleByName);
+      const orphan = !ruleOf(item, ruleByName) && !refused.has(item.rule);
+      if (standing === "done" || (standing !== "open" && orphan)) finish(item, { gaveUp: true });
+    }
+    for (const item of Object.values(state.items)) {
+      if (stopping()) return;
+      if ((item.followUpAt ?? 0) > now()) continue;
+      if (item.mark && item.status !== "active" && item.status !== "retry") await followUp(item, "tidy up after", async () => {
+        await adapter.ended?.(item, item.mark ?? {});
+        delete item.mark;
+      });
+      if (item.limitCheck && (item.followUpAt ?? 0) <= now()) await followUp(item, "ask about the last round of", async () => {
+        const over = await adapter.lastRoundOver?.(item);
+        if (over === undefined) item.followUpAt = now() + MINUTE;
+        else delete item.limitCheck;
+        if (over) announceLimit(item, ruleByName.get(item.rule));
+      });
+    }
+  }
+
+  /** Something that is left to do after a run. When it fails it is tried again, once a minute and not on every pass. @param {Item} item @param {string} what @param {() => Promise<void>} act */
+  async function followUp(item, what, act) {
+    try {
+      await act();
+    } catch (err) {
+      if (stopping()) return;
+      item.followUpAt = now() + MINUTE;
+      logger.warn(`could not ${what} ${item.label}, will try again: ${errorText(err)}`);
     }
   }
 
@@ -542,16 +844,16 @@ export function createEngine(deps) {
     }
   }
 
-  /** What is saved about a candidate, on top of what is known already. @param {C} c @param {Item | undefined} item @returns {Item} */
+  /** What is saved about a candidate, on top of what is known already. @param {C & { feed: string }} c @param {Item | undefined} item @returns {Item} */
   const itemFor = (c, item) => ({
     status: "done", doneAt: now(), round: 0, attempt: 0, ...item,
-    key: c.key, event: c.event, rule: c.rule.name, watchId: source.watchId(c.rule), reportTo: c.rule.reportTo,
-    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}),
+    key: c.key, event: c.event, rule: c.rule.name, watchId: c.feed, reportTo: c.rule.reportTo,
+    label: c.label, url: c.url, revision: c.revision, at: c.at, ...(c.data ? { data: c.data } : {}), open: c.open ? true : undefined,
   });
 
-  /** @param {C} found @returns {Promise<void>} */
+  /** @param {C & { feed: string }} found @returns {Promise<void>} */
   async function start(found) {
-    const { rule } = found;
+    const { rule, feed } = found;
     const item = state.items[found.key];
     const retry = item?.status === "retry";
     const cap = settings.maxRunsPerRulePerDay;
@@ -565,36 +867,52 @@ export function createEngine(deps) {
       });
       return;
     }
-    const candidate = await source.confirm(found);
-    if (!candidate) {
+    const answer = await adapter.confirm(found, { now: now(), retry, data: state.watches[feed]?.data ?? {} });
+    const asideId = `aside:${rule.name}:${found.scope ?? found.key}`;
+    if (answer && "aside" in answer) {
+      if (answer.problem) announce(asideId, { reportTo: rule.reportTo, text: problemMessage(rule, answer.problem, "Paused") });
+      else logger.info(`leaving ${rule.name} ${found.label} alone for now`);
+      queue.delete(found.key);
+      return;
+    }
+    delete state.notices[asideId];
+    if (!answer) {
       // It stopped matching while it waited. That is the end of this occasion, not of the thing.
       const gone = itemFor(found, item);
       state.items[found.key] = gone;
-      if (retry) pauseItem(`failed:${gone.key}:${gone.revision}`, gone, rule, `My run failed ${count(gone.attempt, "time")}, and the rule no longer applies, so I'm not trying again.`, "Failed");
+      if (retry) pauseItem(`failed:${gone.key}:${gone.revision}`, gone, rule, "failed", gone.attempt, `My run failed ${count(gone.attempt, "time")}, and the rule no longer applies, so I'm not trying again.`);
       else logger.info(`skipping ${rule.name} ${found.label}: it no longer matches`);
       finish(gone, { gaveUp: true });
       return;
     }
+    // Whether it is open work is what the feed said. An answer that was built anew can lack it.
+    const candidate = { ...answer, open: found.open, feed };
     const round = retry ? item.round : (item?.round ?? 0) + 1;
     const attempt = retry ? item.attempt + 1 : 1;
+    const step = found.open ? `round-${round}` : candidate.revision;
 
     // The thread it already has, or a new opening message.
     let thread = item?.thread?.raw === rule.reportTo.raw ? item.thread : undefined;
+    if (thread && item?.openedFor !== step && adapter.newThread?.(candidate, { openedAt: item?.openedAt ?? 0, now: now() })) thread = undefined;
     const isNew = !thread;
     if (!thread) {
       const target = `channel:${rule.reportTo.id}`;
-      const { messageId } = await deps.send({ channel: rule.reportTo.channel, target, text: source.openingMessage(candidate) });
+      const { messageId } = await deps.send({ channel: rule.reportTo.channel, target, text: adapter.openingMessage(candidate) });
       thread = { raw: rule.reportTo.raw, channel: rule.reportTo.channel, target, messageId };
     }
-    const tellThread = !isNew && item?.openedFor !== candidate.revision;
+    const tellThread = !isNew && item?.openedFor !== step;
     // Saved before the run starts: a crash here must not post a second opening message.
-    const next = { ...itemFor(candidate, item), thread, openedFor: candidate.revision };
+    /** @type {Item} */
+    const next = { ...itemFor(candidate, item), thread, openedFor: step, openedAt: isNew ? now() : item?.openedAt };
     state.items[candidate.key] = next;
     await save();
-    if (tellThread) await say(thread, source.followUpMessage(candidate, round), candidate.label);
+    if (tellThread) await say(thread, adapter.followUpMessage(candidate, round), candidate.label);
 
     const sessionKey = deps.sessionKeyFor({ channel: thread.channel, id: rule.reportTo.id }, thread.messageId);
-    const message = handoff({ system, event: candidate.event, rule, label: candidate.label, facts: source.facts(candidate, { round, attempt }), thread, isNew, again: attempt > 1 });
+    const message = handoff({
+      system, place: adapter.place, untrusted: adapter.untrusted, event: candidate.event, rule, label: candidate.label,
+      facts: adapter.facts(candidate, { round, attempt }), thread, isNew, again: attempt > 1,
+    });
     let started;
     try {
       started = await deps.startRun({
@@ -616,29 +934,49 @@ export function createEngine(deps) {
       await save();
       return;
     }
-    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce", "again", "yielded"])) delete next[part];
+    for (const part of /** @type {const} */ (["startFailures", "notBefore", "outcome", "endedAt", "toldBounce", "again", "answered", "yielded"])) delete next[part];
     resolve(`start:${candidate.key}:`);
     Object.assign(next, { status: "active", round, attempt, startedAt: now(), runId: started.runId, sessionKey });
     state.days.runs[rule.name] = runsToday(rule.name) + 1;
     queue.delete(candidate.key);
     await save();
     logger.info(`started ${rule.name} ${candidate.label} (round ${round}, attempt ${attempt})`);
+    if (!adapter.started || next.mark) return;
+    try {
+      const mark = await adapter.started(next);
+      if (!mark) return;
+      next.mark = mark;
+      await save(); // or a stop right now would leave it up for good
+    } catch (err) {
+      logger.warn(`could not mark ${candidate.label} as started: ${errorText(err)}`);
+    }
+  }
+
+  /** Puts work that is to be tried again in line. @param {Item} item @param {Map<string, R>} ruleByName */
+  function queueRetry(item, ruleByName) {
+    const rule = ruleOf(item, ruleByName);
+    // A rule that is gone, or that looks for something else, retires its work: a retry must not
+    // reach further than the rules do now.
+    if (!rule && refused.has(item.rule)) return;
+    if (!rule) return finish(item, { gaveUp: true });
+    const standing = standingOf(item, ruleByName);
+    const known = listing(item);
+    if (standing === "done") return finish(item);
+    if (standing !== undefined && standing !== "open" && !known) return;
+    if (adapter.stillWanted?.(item) === false) {
+      finish(item);
+      delete item.handled; // if it shows up again, that is new
+      return;
+    }
+    queue.set(item.key, {
+      ...known, key: item.key, event: item.event, rule, revision: item.revision, url: item.url, label: item.label, at: item.at, data: item.data, open: item.open, feed: item.watchId,
+    });
   }
 
   /** @param {Map<string, R>} ruleByName */
   async function startWaiting(ruleByName) {
-    // Work to retry goes through the same door. A rule that is gone, or that looks for something
-    // else, retires its work: a retry must not reach further than the rules do now.
-    for (const item of Object.values(state.items)) {
-      if (item.status !== "retry") continue;
-      const rule = ruleOf(item, ruleByName);
-      if (!rule && refused.has(item.rule)) continue;
-      if (!rule) {
-        finish(item, { gaveUp: true });
-        continue;
-      }
-      queue.set(item.key, { key: item.key, event: item.event, rule, revision: item.revision, url: item.url, label: item.label, at: item.at, data: item.data });
-    }
+    // Work to retry goes through the same door as new work.
+    for (const item of Object.values(state.items)) if (item.status === "retry") queueRetry(item, ruleByName);
     // A hold on work that no longer waits is over, and so is its problem.
     for (const key of holdUntil.keys()) {
       if (!queue.has(key)) {
@@ -653,15 +991,21 @@ export function createEngine(deps) {
         if (id.startsWith("start:") && !waiting.some((key) => id.startsWith(`start:${key}:`))) delete state.notices[id];
       }
     }
+    /** @param {C} a @param {C} b */
+    const order = (a, b) => (adapter.rank
+      ? adapter.rank(a, state.items[a.key]) - adapter.rank(b, state.items[b.key])
+      // The rule that has had the fewest runs today goes first, so a busy one cannot keep the
+      // others waiting. Within a rule the oldest work goes first.
+      : runsToday(a.rule.name) - runsToday(b.rule.name) || a.at - b.at);
     const tried = new Set();
     while (!stopping()) {
       const running = Object.values(state.items).filter((i) => i.status === "active");
       if (running.length >= settings.maxInFlight) return;
-      // The rule that has had the fewest runs today goes first, so a busy one cannot keep the
-      // others waiting. Within a rule the oldest work goes first.
+      const lanes = new Set(running.map((i) => adapter.lane?.(i.event)).filter(Boolean));
       const candidate = [...queue.values()]
-        .filter((c) => !tried.has(c.key) && Math.max(state.items[c.key]?.notBefore ?? 0, holdUntil.get(c.key) ?? 0) <= now())
-        .sort((a, b) => runsToday(a.rule.name) - runsToday(b.rule.name) || a.at - b.at)[0];
+        .filter((c) => !tried.has(c.key) && !lanes.has(adapter.lane?.(c.event)) &&
+          Math.max(state.items[c.key]?.notBefore ?? 0, holdUntil.get(c.key) ?? 0) <= now())
+        .sort(order)[0];
       if (!candidate) return;
       tried.add(candidate.key);
       try {
@@ -711,8 +1055,8 @@ export function createEngine(deps) {
       if (item.status === "done" && now() - Math.max(item.doneAt, item.seenAt ?? 0) > KEEP_MS) delete state.items[key];
     }
     for (const [id, n] of Object.entries(state.notices)) {
-      const lasting = /^(rule|rules|system|watch|daily):/.test(id);
-      if (!lasting && n.sent && now() - n.seenAt > KEEP_MS) delete state.notices[id];
+      const lasting = /^(rule|rules|system|watch|daily|aside):/.test(id);
+      if (!lasting && n.sent && n.noted !== false && now() - n.seenAt > KEEP_MS) delete state.notices[id];
     }
   }
 
@@ -721,8 +1065,11 @@ export function createEngine(deps) {
     async tick() {
       if (state === undefined) {
         try {
-          const loaded = { ...emptyState(), ...(await deps.store.load()) };
-          assertState(loaded, source);
+          const saved = await deps.store.load();
+          const mine = adapter.upgrade ? adapter.upgrade(saved) : saved;
+          const loaded = { ...emptyState(), ...mine };
+          assertState(loaded, adapter);
+          if (mine !== saved) await deps.store.keep?.();
           state = loaded;
         } catch (err) {
           // Tried again on every pass, so a repair is picked up. Said once.
@@ -733,14 +1080,18 @@ export function createEngine(deps) {
       }
       const loaded = await deps.rulesStore.refresh();
       reportRules(loaded);
-      if (loaded.changed) pruneWatches(loaded.rules);
+      // Rules that have not changed can still be new to this process, when the file cannot be
+      // used on the first pass. Nothing is forgotten then.
+      if (loaded.changed || !feeds) makeFeeds(loaded.rules);
+      if (loaded.changed) pruneWatches();
       const ruleByName = new Map(loaded.rules.map((r) => /** @type {[string, R]} */ ([r.name, r])));
-      if (now() >= nextPoll) {
-        nextPoll = now() + settings.pollSeconds * 1000;
-        for (const rule of loaded.rules) {
-          if (stopping()) break;
-          await pollRule(rule);
-        }
+      pass += 1;
+      const t = now();
+      for (const feed of feeds ?? []) {
+        if (stopping()) break;
+        if (t < (nextPoll.get(feed.id) ?? 0)) continue;
+        nextPoll.set(feed.id, t + (feed.everySeconds ?? settings.pollSeconds) * 1000);
+        await pollFeed(feed);
       }
       if (stopping()) {
         // What this pass learned so far is kept. Nothing is decided on half a picture.
@@ -759,6 +1110,7 @@ export function createEngine(deps) {
       const problems = [
         ...(loaded.unreadable ? [`rules file: ${loaded.unreadable}`] : []),
         ...Object.keys(state.notices).filter((id) => /^(system|start):/.test(id)),
+        ...Object.values(state.items).filter((i) => i.status === "stuck").map((i) => `stuck: ${i.label}`),
         ...new Set(startProblems.values()), ...undelivered,
       ].join("; ");
       if (problems && problems !== lastHealth) deps.health.failure(new Error(`${pluginId}: ${problems.slice(0, 500)}`));

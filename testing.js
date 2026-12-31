@@ -13,10 +13,10 @@ export const T0 = Date.UTC(2030, 0, 15, 12, 0, 0);
  * @template {object} F
  * @param {{
  *   id?: string, rules: string, parse: (source: string) => import("./src/rules.js").ParsedRules<F>,
- *   settings: any, createSource: (now: () => number) => import("./src/engine.js").Source<F>, stopping?: () => boolean,
+ *   settings: any, createAdapter: (now: () => number) => import("./src/engine.js").Adapter<F>, stopping?: () => boolean,
  * }} options
  */
-export function testHost({ id = "test-events", rules, parse, settings, createSource, stopping }) {
+export function testHost({ id = "test-events", rules, parse, settings, createAdapter, stopping }) {
   /** @type {string | undefined} */ let lastRules;
   /** @type {import("./src/engine.js").Logger} */
   const logger = { info: (m) => h.logs.push(m), warn: (m) => h.logs.push(m), error: (m) => h.logs.push(m) };
@@ -24,8 +24,8 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
     clock: T0, rules, settings,
     sent: /** @type {any[]} */ ([]), started: /** @type {any[]} */ ([]),
     runs: /** @type {Record<string, "running" | "yielded" | "ok" | "error" | "unknown">} */ ({}),
-    saved: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
-    failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined),
+    saved: /** @type {string | undefined} */ (undefined), /** The state from before an upgrade. */ kept: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
+    failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined), noRules: false,
     engine: /** @type {ReturnType<typeof createEngine<F>>} */ (/** @type {unknown} */ (undefined)),
     hostStartedAt: 0,
     /** What the session of each run says about its end, once a restart has made the host forget the run. */
@@ -34,13 +34,14 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
       const now = () => h.clock;
       lastRules = undefined;
       h.engine = createEngine({
-        id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, source: createSource(now),
+        id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, adapter: createAdapter(now),
         rulesStore: { async refresh() {
+          if (h.noRules) return { rules: [], problems: [], changed: false, unreadable: "it cannot be read" };
           const changed = lastRules !== h.rules;
           lastRules = h.rules;
           return { ...parse(h.rules), changed, ...(h.unreadable ? { unreadable: h.unreadable } : {}) };
         } },
-        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); } },
+        store: { load: async () => (h.saved ? JSON.parse(h.saved) : {}), save: async (s) => { h.saved = JSON.stringify(s); }, keep: async () => { h.kept = h.saved; } },
         send: async (m) => {
           if (h.sendDown) throw new Error("chat is down");
           h.sent.push(m);

@@ -9,7 +9,7 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 ## Rules that must not break
 
 1. This package names no system it watches and does not import OpenClaw. What is special to one system belongs in its plugin.
-2. The agent's task holds the rule's instructions and the source's facts. Never a title or other free text from outside.
+2. The agent's task holds the rule's instructions and the adapter's facts. Never a title or other free text from outside.
 3. Outside text goes through `plain()`, `label()`, `code()` or `marked()` before it is posted.
 4. When a limit or a failure stops or skips work, it is announced, once. Silence is a bug.
 5. A failed poll changes nothing. It must never look like "nothing is waiting".
@@ -18,6 +18,10 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 
 ## Things learned the hard way
 
+- Work that ended well is done, whatever has become of its rule meanwhile. Look at the outcome before the rule.
+- Rules that are new to the process are not rules that have changed. Forget what was saved only after a change.
+- The ID of one feed can begin with that of another. Compare IDs as a whole, not by how they begin.
+- A plugin on hosts everywhere has saved work. Before a change to the engine or the state file, let the old version save a state in many situations, let the new one take it over, and compare what both do next.
 - The Gateway gives a service five seconds to stop. A pass can take longer, so it has to give up when it is asked to. Check `stopping()` in every new loop. Reads end at the signal, writes finish.
 - After a restart OpenClaw does not take up a run that a plugin started, and answers for it as for one that still works. Compare the start of the run with the start of the process. A reload of the plugin is no restart: the run goes on.
 - OpenClaw answers the same for a run that had ended well just before the restart. That is the usual case, not a rare one: a planned restart waits for running work and follows within a second of its end, and a pass comes every five seconds. By the time a service is asked to stop, the Gateway takes no more questions about runs, so a last look in `stop()` gets no answer. After the restart the run's session still knows: its last assistant message carries the ID of the run and the reason it stopped (`createEndCheck`). `__openclaw.runId` is not a documented field. Without it the answer is "not known to have ended well", and the run is tried again.
@@ -37,7 +41,7 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 - Work on a branch and open a pull request.
 - Add a test for every behavior you change. For a safeguard, also remove it once and see the test fail.
 - Plain JavaScript with JSDoc types and no build step. One runtime dependency, `yaml`. Do not add another without a strong reason.
-- Add an option when a plugin needs it, not before.
+- Add an option when a plugin needs it, not before. A new part of the adapter is optional and named after what it is for, not after the system that needs it first. Without it, nothing changes.
 - A change to the interface raises the middle version number while the version starts with 0. The plugins name one exact version, so each of them moves when it is ready.
 
 ## Releasing

@@ -26,5 +26,16 @@ export { commonSettings, resolveModel, settingsReader } from "./src/settings.js"
  */
 /**
  * @template {object} F
- * @typedef {import("./src/engine.js").Source<F>} Source
+ * @typedef {import("./src/engine.js").Adapter<F>} Adapter
+ */
+/**
+ * @template {object} F
+ * @typedef {import("./src/engine.js").Feed<F>} Feed
+ */
+/** @typedef {import("./src/engine.js").Item} Item */
+/** @typedef {import("./src/engine.js").PollContext} PollContext */
+/** @typedef {import("./src/engine.js").Standing} Standing */
+/**
+ * @template {object} F
+ * @typedef {import("./src/rules.js").RulesFormat<F>} RulesFormat
  */

@@ -1,6 +1,6 @@
 {
   "name": "openclaw-events-core",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "The shared part of the OpenClaw event plugins: rules files, chat threads, limits, run tracking and notices.",
   "type": "module",
   "license": "MIT",

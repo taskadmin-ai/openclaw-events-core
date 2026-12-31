@@ -1,7 +1,7 @@
 // The parts that talk to OpenClaw: sending, sessions, runs, and files.
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { errorText } from "./messages.js";
 
@@ -37,6 +37,18 @@ export function createStateStore(file) {
         if (err instanceof Error && /** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return {};
         // Starting over would repeat work and messages, so a damaged file stops the plugin.
         throw new Error(`the state file cannot be used (${errorText(err)}). Repair or remove ${file}`);
+      }
+    },
+    /**
+     * Keeps the file as it is now next to itself, for the version that wrote it. An earlier copy
+     * is replaced: this is called when a state from before is taken over, so what is there now
+     * is the last one that version has written. Without a file there is nothing to keep.
+     */
+    async keep() {
+      try {
+        await copyFile(file, file.replace(/(\.json)?$/, ".before-upgrade$1"));
+      } catch (err) {
+        if (!(err instanceof Error && /** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT")) throw err;
       }
     },
     /** @param {unknown} state */
@@ -142,8 +154,8 @@ export function createRunCheck(subagent, getSession) {
 /**
  * How a run from before a restart of the Gateway ended. The Gateway has forgotten the run, but
  * its session has not: the last assistant message carries the ID of the run that wrote it and
- * the reason it stopped. True only when that message is the last one of an assistant in the
- * session, belongs to this run, and stopped by itself. Anything else, also a session without
+ * the reason it stopped. True only when the last message that belongs to any run belongs
+ * to this one, and stopped by itself. Anything else, also a session without
  * the ID, is "not known to have ended well", and the run is tried again. Throws while the
  * Gateway cannot say, which it cannot while it starts.
  *
@@ -154,7 +166,8 @@ export function createEndCheck(subagent) {
   return async function endedWell({ runId, sessionKey }) {
     const answer = await subagent.getSessionMessages({ sessionKey, limit: 50 });
     if (!Array.isArray(answer?.messages)) throw new Error("the session returned no list of messages");
-    const last = answer.messages.findLast((/** @type {any} */ m) => m?.role === "assistant");
+    // OpenClaw also puts messages there that belong to no run, such as the result of an automation.
+    const last = answer.messages.findLast((/** @type {any} */ m) => m?.role === "assistant" && m.__openclaw?.runId);
     return last?.__openclaw?.runId === runId && last.stopReason === "stop";
   };
 }

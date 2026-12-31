@@ -106,6 +106,23 @@ test("the state file: missing is a fresh start, damaged stops", async () => {
   }
 });
 
+test("the state from before an upgrade is kept next to the new one, the last one that was written", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ec-state-"));
+  const path = join(dir, "state.json");
+  for (const old of ['{"version":1,"old":1}', '{"version":1,"old":2}']) { // upgraded, taken back, upgraded again
+    await writeFile(path, old);
+    const store = createStateStore(path);
+    await store.load();
+    await store.keep();
+    await store.save({ version: 1, items: {} });
+    assert.equal(await readFile(join(dir, "state.before-upgrade.json"), "utf8"), old);
+  }
+  const fresh = createStateStore(join(await mkdtemp(join(tmpdir(), "ec-state-")), "sub", "state.json"));
+  await fresh.load();
+  await fresh.keep(); // a plugin's first start: nothing to keep, and no reason to stop
+  await assert.rejects(createStateStore(dir).keep(), "a file that is there and cannot be copied is one");
+});
+
 test("stopping the loop never waits out the pause, also when a pass is running", async () => {
   // The Gateway gives a service five seconds to stop, and the pause between passes is five seconds.
   const timed = async (stopAfterMs) => {
@@ -177,6 +194,8 @@ test("how a run from before a restart ended is read from its session", async () 
   assert.equal(await ask(), false, "an earlier message that stopped is not the end of the run");
   messages = [said("r1", "stop"), { role: "user" }, said("r2", "stop")];
   assert.equal(await ask(), false, "the last word in the session belongs to another run");
+  messages = [said("r1", "stop"), { role: "assistant", stopReason: "stop" }];
+  assert.equal(await ask(), true, "a message that belongs to no run, such as the result of an automation, says nothing about it");
   messages = [{ role: "assistant", stopReason: "stop" }];
   assert.equal(await ask(), false, "without the ID of the run nothing is known");
   for (const odd of [[], [null, "text", { role: "user" }]]) {
