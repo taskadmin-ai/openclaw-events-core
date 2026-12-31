@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- A notice about work that `confirm` set aside is no longer posted again after every restart of the Gateway or reload of the plugin. Version 0.2.0 forgot these notices whenever the rules changed, and the first pass of a process counts as a change. They are now forgotten with their rule, or 30 days after the problem was last there.
+- The part of the system that a piece of work is in is saved with it. A retry in a new process whose first poll fails had none, so its notice went out under another name and was posted a second time, and its adapter was asked about a part without a name.
+
 ## 0.2.0
 
 The part of a plugin that knows one system is now called an adapter, and it can do more. Everything new is optional.

@@ -20,6 +20,8 @@ Code, comments, tests, docs, branch names, commit messages, issues and pull requ
 
 - Work that ended well is done, whatever has become of its rule meanwhile. Look at the outcome before the rule.
 - Rules that are new to the process are not rules that have changed. Forget what was saved only after a change.
+- The other way round as well: on the first pass of a process the rules count as changed. What is forgotten "when the rules change" is forgotten on every restart, and a notice that is forgotten is said again. Forget a notice with the thing it is about: its rule, its feed, or the time since it was last so.
+- A retry is not made from a list. Whatever a retry needs has to be saved with its work: `open`, `scope`, `data`. A feed may have no list yet, in a new process whose first poll fails.
 - The ID of one feed can begin with that of another. Compare IDs as a whole, not by how they begin.
 - A plugin on hosts everywhere has saved work. Before a change to the engine or the state file, let the old version save a state in many situations, let the new one take it over, and compare what both do next.
 - The Gateway gives a service five seconds to stop. A pass can take longer, so it has to give up when it is asked to. Check `stopping()` in every new loop. Reads end at the signal, writes finish.

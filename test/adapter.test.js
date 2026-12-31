@@ -293,7 +293,98 @@ test("work that is set aside is not handled, and its problem is said once for it
   h.desk.listed = [];
   h.rules = file(DOORS.replace("Open it", "Paint it"));
   await h.tick();
-  assert.equal(Object.keys(h.engine.state.notices).length, 0, "and forgotten when the rules change");
+  const aside = () => Object.keys(h.engine.state.notices).filter((id) => id.startsWith("aside:"));
+  assert.deepEqual(aside(), ["aside:doors:east"], "kept over a change that leaves its rule in place");
+  h.rules = file(DOORS.replace("kinds: [door]", "kinds: [door]\n    colour: red"));
+  await h.tick();
+  assert.deepEqual(aside(), ["aside:doors:east"], "a rule that is only refused keeps it, as it keeps its place");
+  h.rules = file(WINDOWS);
+  await h.tick();
+  assert.deepEqual(aside(), [], "and forgotten with its rule");
+});
+
+test("a retry whose feed has no list yet: one notice for its part of the system", async () => {
+  let closed = false;
+  const h = desk({ parts: { confirm: async (c) => (closed ? { aside: true, problem: { id: "x", reason: "`east` is closed.", next: "" } } : c) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick();
+  closed = true;
+  h.end("error");
+  h.desk.down = true;
+  h.boot(); // a new process, and its first poll fails
+  await h.tick(); await h.tick();
+  h.desk.down = false;
+  await h.tick(); await h.tick();
+  const aside = () => Object.keys(h.engine.state.notices).filter((id) => id.startsWith("aside:"));
+  assert.equal(h.paused().filter((t) => /is closed/.test(t)).length, 1);
+  assert.deepEqual(aside(), ["aside:doors:east"]);
+  closed = false;
+  await h.tick(); await h.tick();
+  assert.deepEqual(aside(), []);
+});
+
+test("a retry of work that was saved without its scope takes it from the list of its feed", async () => {
+  // Work that an earlier version saved, or that an adapter took over from a state of its own.
+  const seen = [];
+  const h = desk({ parts: { confirm: async (c) => { seen.push(c.scope); return c; } } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick();
+  h.end("error");
+  const saved = JSON.parse(h.saved);
+  delete saved.items["request:1"].scope;
+  h.saved = JSON.stringify(saved);
+  h.boot();
+  await h.tick(); await h.tick();
+  assert.deepEqual(seen, ["east", "east"]);
+  assert.equal(h.engine.state.items["request:1"].scope, "east", "and it is saved from then on");
+});
+
+test("the scope of work is what its feed said, whatever the answer just before the start leaves out", async () => {
+  const h = desk({ parts: { confirm: async ({ key, event, rule, revision, url, label, at }) => ({ key, event, rule, revision, url, label, at }) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick();
+  assert.equal(h.engine.state.items["request:1"].scope, "east");
+});
+
+test("a saved scope that could not be one stops the plugin", async () => {
+  const h = desk();
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick();
+  for (const scope of [7, "east\nwest", "x".repeat(300)]) {
+    const saved = JSON.parse(h.saved);
+    saved.items["request:1"].scope = scope;
+    h.saved = JSON.stringify(saved);
+    h.boot();
+    await assert.rejects(h.tick(), /the scope of the item/);
+  }
+});
+
+test("a problem with work that is set aside is not said again when the plugin is loaded anew", async () => {
+  // The first pass of a process finds the rules new, like after a change of them.
+  const h = desk({ parts: { confirm: async () => ({ aside: true, problem: { id: "x", reason: "`east` is closed.", next: "" } }) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  assert.equal(h.paused().length, 1);
+  for (let i = 0; i < 3; i += 1) { h.boot(); await h.tick(); await h.tick(); }
+  h.restart();
+  await h.tick(); await h.tick();
+  assert.equal(h.paused().length, 1);
+});
+
+test("a problem with work that is set aside is forgotten a month after it was last so", async () => {
+  let closed = true;
+  const h = desk({ parts: { confirm: async (c) => (closed ? { aside: true, problem: { id: "x", reason: "`east` is closed.", next: "" } } : c) } });
+  h.desk.listed = [{ id: 1, scope: "east" }];
+  await h.tick(); await h.tick();
+  // For as long as it is so, it is neither forgotten nor said again.
+  for (let day = 0; day < 40; day += 1) await h.tick(24 * 3_600_000);
+  assert.deepEqual([h.paused().length, Object.keys(h.engine.state.notices).length], [1, 1]);
+  // The work is gone, and nothing passes for that part of the system that would clear it.
+  h.desk.listed = [];
+  for (let day = 0; day < 29; day += 1) await h.tick(24 * 3_600_000);
+  assert.equal(Object.keys(h.engine.state.notices).length, 1);
+  await h.tick(2 * 24 * 3_600_000);
+  assert.equal(Object.keys(h.engine.state.notices).length, 0);
 });
 
 test("an adapter can ask for a new thread, but never for the same occasion", async () => {
