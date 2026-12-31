@@ -11,3 +11,20 @@ export {
 } from "./src/runtime.js";
 export { createEventsService } from "./src/service.js";
 export { commonSettings, resolveModel, settingsReader } from "./src/settings.js";
+
+/** @typedef {import("./src/engine.js").Watch} Watch */
+/** @typedef {import("./src/engine.js").WatchProblem} WatchProblem */
+/** @typedef {import("./src/rules.js").Problem} Problem */
+/** @typedef {import("./src/rules.js").ReportTo} ReportTo */
+/**
+ * @template {object} [F={}]
+ * @typedef {import("./src/rules.js").Rule<F>} Rule
+ */
+/**
+ * @template {object} F
+ * @typedef {import("./src/engine.js").Candidate<F>} Candidate
+ */
+/**
+ * @template {object} F
+ * @typedef {import("./src/engine.js").Source<F>} Source
+ */

@@ -1,15 +1,11 @@
 # Events core for OpenClaw plugins
 
-The shared part of our [OpenClaw](https://github.com/openclaw/openclaw) event plugins. An event plugin watches one system and starts an agent when something happens there.
+The shared part of event plugins for [OpenClaw](https://github.com/openclaw/openclaw). An event plugin watches one system and starts an agent when something happens there.
 
-**This is a library, not a plugin.** There is nothing here to install in OpenClaw. The plugins bring it along as a normal dependency:
+**This is a library, not a plugin.** There is nothing here to install in OpenClaw. A plugin brings it along as a normal dependency. Plugins that use it:
 
 - [openclaw-github-events](https://github.com/taskadmin-ai/openclaw-github-events) for GitHub (moving to this package)
 - [openclaw-jira-events](https://github.com/taskadmin-ai/openclaw-jira-events) for Jira
-
-## Scope
-
-It exists for the plugins above and changes when they need it to. We do not take requests for other systems, and there is no promise that the interface stays the same between versions. The license is MIT, so you are welcome to fork it or to build on a fixed version.
 
 ## What it does
 
