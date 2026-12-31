@@ -81,7 +81,7 @@ export function commonSettings(reader, raw = {}, { pollSeconds = 60, minPollSeco
     agentId: reader.given("agentId") ?? "main",
     model: raw.model === undefined ? "" : reader.given("model") ?? "",
     maxInFlight: reader.int("maxInFlight", 1, 1),
-    maxRunsPerRulePerDay: reader.int("maxRunsPerRulePerDay", 200, 1),
+    maxRunsPerRulePerDay: reader.int("maxRunsPerRulePerDay", 100, 1),
     maxAttempts: reader.int("maxAttempts", 3, 1),
     pollSeconds: reader.int("pollSeconds", pollSeconds, minPollSeconds),
     jobTimeoutSeconds: reader.int("jobTimeoutSeconds", 3600, 60),
