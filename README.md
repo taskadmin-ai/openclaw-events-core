@@ -25,16 +25,36 @@ A plugin brings two things. The types in `src/rules.js` and `src/engine.js` desc
 
 **A rules format**: the events it knows, and the settings a rule can have besides `name`, `event`, `instructions`, `icon` and `report_to`.
 
-**A source**: the part that talks to the system.
+**An adapter**: everything that is special about the system. The engine decides when a run starts and when it is tried again, keeps the limits and threads, and saves all of it. It asks the adapter for the rest and never learns which system it is.
 
-| Function | Answers |
+Every adapter answers these:
+
+| Part | Answers |
 |---|---|
-| `watchId(rule)` | What does this rule look for? When the answer changes, the rule starts afresh |
-| `poll(rule, context)` | What waits for this rule now? |
-| `confirm(candidate)` | Is this still true, just before a run starts? |
+| `watchId(rule)`, `poll(rule, context)` | What does this rule look for, and what waits for it now? |
+| `confirm(candidate, context)` | Is this still true, just before a run starts? |
 | `openingMessage`, `followUpMessage` | What is posted in the channel? |
 | `facts(candidate, run)` | What is the agent told? Links, IDs and numbers only |
 | `isUrl(url)`, `isLabel(label)` | Is this one of the system's own links or labels? |
+
+That is all for a system where work ends with its run. The other parts are optional, and leaving one out keeps the usual behavior:
+
+| Part | For |
+|---|---|
+| `feeds(rules)`, `covers(rule, item)` | Several rules that share one question, a rule that asks several, or a question with its own pace. In place of `watchId` and `poll` |
+| `standing(item, context)` | Work that ends when the system says so, whatever the run did |
+| `stillWanted(item)` | A retry that may have nothing left to do |
+| `rank(candidate, item)`, `lane(event)` | An order of its own, and events that share one slot |
+| `newThread(candidate, thread)` | A new opening message for work that has a thread |
+| `started(item)`, `ended(item, mark)` | Something to put up while the work goes on, and to take down after it |
+| `settled(item, data)` | Remembering what was done, in the adapter's own terms |
+| `lastRoundOver(item)` | Saying that the limit is reached right away, and not only when the work comes back |
+| `words(item, stop)` | Better words for a limit or a failure |
+| `note(item, stop)`, `deliver(note, notice)`, `isNote(note)` | The same notice in a second place, such as a comment where the work is |
+| `place`, `untrusted` | How the task speaks about the system |
+| `isData(item)`, `upgrade(state)` | Checking what was saved, and taking over a state from before the plugin used this package |
+
+A limit on rounds can be one number, or a function of the event.
 
 ```js
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -46,14 +66,14 @@ export default definePluginEntry({
   description: "Starts agent runs from Acme.",
   register(api) {
     if (api.registrationMode !== "full") return;
-    api.registerService(createEventsService({ id: "acme-events", api, sdk, resolve, parse, createSource }));
+    api.registerService(createEventsService({ id: "acme-events", api, sdk, resolve, parse, createAdapter }));
   },
 });
 ```
 
-Until version 1.0 this interface can change with the middle number of the version. It fits systems where a run ends the work. Work that ends when the system says so, or that writes something back, will need more. A plugin names one exact version, so it moves when it is ready.
-
 `sdk` holds two functions of the OpenClaw plugin SDK. The plugin passes them in, so this package never imports OpenClaw.
+
+Until version 1.0 this interface can change with the middle number of the version. A plugin names one exact version, so it moves when it is ready.
 
 ## Development
 

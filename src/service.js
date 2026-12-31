@@ -15,20 +15,20 @@ const TICK_MS = 5000;
  * The service a plugin registers with `api.registerService`. It polls until it is stopped.
  *
  * `resolve` reads the host config. Its `problems` keep the plugin from starting, and what the
- * plugin needs and did not get belongs there too. `createSource` gets the signal that is
+ * plugin needs and did not get belongs there too. `createAdapter` gets the signal that is
  * aborted when the plugin is stopped: a read that is under way has to end then.
  *
  * @template {object} F
- * @template {import("./settings.js").CommonSettings & { maxRounds: number }} S
+ * @template {import("./settings.js").CommonSettings & { maxRounds: number | ((event: string) => number) }} S
  * @param {{
  *   id: string, api: any,
  *   sdk: { sendDurableMessageBatch: (params: any) => Promise<any>, runPluginCommandWithTimeout: (params: any) => Promise<any> },
  *   resolve: (raw: any, env: Record<string, string | undefined>) => S,
  *   parse: (source: string, settings: S) => import("./rules.js").ParsedRules<F>,
- *   createSource: (options: { settings: S, signal: AbortSignal, logger: import("./engine.js").Logger }) => import("./engine.js").Source<F>,
+ *   createAdapter: (options: { settings: S, signal: AbortSignal, logger: import("./engine.js").Logger }) => import("./engine.js").Adapter<F>,
  * }} plugin
  */
-export function createEventsService({ id, api, sdk, resolve, parse, createSource }) {
+export function createEventsService({ id, api, sdk, resolve, parse, createAdapter }) {
   /** @type {ReturnType<typeof createPoller> | undefined} */ let poller;
   return {
     id: `${id}-poller`, // unique over all plugins, not only in this one
@@ -69,7 +69,7 @@ export function createEventsService({ id, api, sdk, resolve, parse, createSource
       engine = createEngine({
         id, settings, logger: ctx.logger, stopping: () => loop.signal.aborted,
         hostStartedAt: Math.floor(performance.timeOrigin), // the plugin runs in the Gateway's own process
-        source: createSource({ settings, signal: loop.signal, logger: ctx.logger }),
+        adapter: createAdapter({ settings, signal: loop.signal, logger: ctx.logger }),
         rulesStore: createRulesStore({
           id, file: /** @type {string} */ (settings.rulesFile), parse: (source) => parse(source, settings),
           lastGoodFile: join(dir, "rules.last-good.yml"), logger: ctx.logger,

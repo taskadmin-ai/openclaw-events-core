@@ -520,7 +520,7 @@ test("a run that a restart of the Gateway cut off is tried again at once", async
   h.restart();
   await h.tick(5000);
   assert.equal(h.started.length, 2);
-  assert.match(h.started[1].message, /attempt 2\)\.\nAn earlier try broke off\. Look at what it has already done/);
+  assert.match(h.started[1].message, /attempt 2\)\.\nAn earlier try did not finish this\. Look at what it has already done/);
   assert.equal(h.sent.length, 1);
   assert.doesNotMatch(h.started[0].message, /An earlier try/);
   await h.tick();

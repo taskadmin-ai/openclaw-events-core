@@ -13,10 +13,10 @@ export const T0 = Date.UTC(2030, 0, 15, 12, 0, 0);
  * @template {object} F
  * @param {{
  *   id?: string, rules: string, parse: (source: string) => import("./src/rules.js").ParsedRules<F>,
- *   settings: any, createSource: (now: () => number) => import("./src/engine.js").Source<F>, stopping?: () => boolean,
+ *   settings: any, createAdapter: (now: () => number) => import("./src/engine.js").Adapter<F>, stopping?: () => boolean,
  * }} options
  */
-export function testHost({ id = "test-events", rules, parse, settings, createSource, stopping }) {
+export function testHost({ id = "test-events", rules, parse, settings, createAdapter, stopping }) {
   /** @type {string | undefined} */ let lastRules;
   /** @type {import("./src/engine.js").Logger} */
   const logger = { info: (m) => h.logs.push(m), warn: (m) => h.logs.push(m), error: (m) => h.logs.push(m) };
@@ -32,7 +32,7 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
       const now = () => h.clock;
       lastRules = undefined;
       h.engine = createEngine({
-        id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, source: createSource(now),
+        id, settings: h.settings, now, stopping, logger, hostStartedAt: h.hostStartedAt, adapter: createAdapter(now),
         rulesStore: { async refresh() {
           const changed = lastRules !== h.rules;
           lastRules = h.rules;

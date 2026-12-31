@@ -28,7 +28,7 @@ async function gateway(config = {}, source = {}) {
     },
     resolve: (raw, env) => ({ ...commonSettings(settingsReader(raw, env), raw), maxRounds: 5 }),
     parse,
-    createSource: ({ signal }) => {
+    createAdapter: ({ signal }) => {
       seen.signal = signal;
       return {
         system: "Tracker", watchId: (rule) => rule.name, confirm: async (c) => c, isUrl: () => true, isLabel: () => true,

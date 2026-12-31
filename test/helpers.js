@@ -32,7 +32,7 @@ export function host(rules, settings = {}, options = {}) {
   const h = testHost({
     rules, parse, ...options,
     settings: { maxInFlight: 1, maxRunsPerRulePerDay: 25, maxAttempts: 3, maxRounds: 5, pollSeconds: 60, jobTimeoutSeconds: 3600, ...settings },
-    createSource: (now) => ({
+    createAdapter: (now) => ({
       system: "Tracker",
       watchId: (rule) => `${rule.event}:${rule.name}:${rule.kinds.join(",")}`,
       async poll(rule, { watch }) {
