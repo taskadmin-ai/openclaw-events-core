@@ -30,6 +30,7 @@ const TICK_MS = 5000;
  */
 export function createEventsService({ id, api, sdk, resolve, parse, createSource }) {
   /** @type {ReturnType<typeof createPoller> | undefined} */ let poller;
+  /** The engine's last look at its runs, for `stop()`. @type {(() => Promise<void>) | undefined} */ let lastLook;
   return {
     id: `${id}-poller`, // unique over all plugins, not only in this one
     reload: { configPrefixes: [`plugins.entries.${id}`] },
@@ -52,7 +53,7 @@ export function createEventsService({ id, api, sdk, resolve, parse, createSource
       }
 
       const dir = join(ctx.stateDir, id);
-      /** @type {{ tick(): Promise<void> } | undefined} */ let engine;
+      /** @type {{ tick(): Promise<void>, lastLook(): Promise<void> } | undefined} */ let engine;
       const loop = createPoller({
         everyMs: TICK_MS,
         pass: async () => { await engine?.tick(); },
@@ -93,6 +94,8 @@ export function createEventsService({ id, api, sdk, resolve, parse, createSource
         },
       });
 
+      const running = engine;
+      lastLook = () => running.lastLook().catch((err) => ctx.logger.warn(`${id}: could not take a last look at the runs: ${errorText(err)}`));
       poller = loop;
       loop.start();
       ctx.logger.info(`${id}: running for agent "${settings.agentId}" with rules from ${settings.rulesFile}` +
@@ -101,8 +104,13 @@ export function createEventsService({ id, api, sdk, resolve, parse, createSource
 
     async stop() {
       const stopped = poller;
+      const look = lastLook;
       poller = undefined;
+      lastLook = undefined;
       await stopped?.stop();
+      // After the last pass, so that the two never write at the same time. And from here, not
+      // from a pass: the Gateway still answers what a service asks while it is being stopped.
+      await look?.();
     },
   };
 }

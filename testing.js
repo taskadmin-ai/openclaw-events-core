@@ -27,7 +27,7 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
     saved: /** @type {string | undefined} */ (undefined), sendDown: false, startDown: false, startWithoutId: false,
     failures: /** @type {string[]} */ ([]), logs: /** @type {string[]} */ ([]), unreadable: /** @type {string | undefined} */ (undefined),
     engine: /** @type {ReturnType<typeof createEngine<F>>} */ (/** @type {unknown} */ (undefined)),
-    hostStartedAt: 0,
+    hostStartedAt: 0, checkMs: 0,
     boot() {
       const now = () => h.clock;
       lastRules = undefined;
@@ -53,10 +53,15 @@ export function testHost({ id = "test-events", rules, parse, settings, createSou
           h.runs[runId] = "running";
           return { runId };
         },
-        checkRun: async ({ runId }) => h.runs[runId] ?? "unknown",
+        checkRun: async ({ runId }) => {
+          h.clock += h.checkMs; // asking takes this long
+          return h.runs[runId] ?? "unknown";
+        },
         health: { failure: (e) => { h.failures.push(e.message); }, ok: () => { h.failures.push("ok"); } },
       });
     },
+    /** The Gateway asks the plugin to stop, as it does before it restarts in an orderly way. */
+    async stop() { await h.engine.lastLook(); },
     /** The Gateway restarts: every run in it is gone, and nobody can say how it went. */
     restart() {
       h.clock += 1000; // it takes a moment

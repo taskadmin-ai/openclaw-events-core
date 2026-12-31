@@ -12,11 +12,11 @@ async function gateway(config = {}, source = {}) {
   const dir = await mkdtemp(join(tmpdir(), "ec-service-"));
   const rulesFile = join(dir, "rules.yml");
   await writeFile(rulesFile, file(DOORS));
-  const seen = { sent: [], runs: [], failures: [], logs: [], git: 0, signal: undefined };
+  const seen = { sent: [], runs: [], failures: [], logs: [], git: 0, signal: undefined, wait: { status: "pending" } };
   const api = {
     runtime: {
       config: { current: () => ({}) },
-      subagent: { run: async (r) => { seen.runs.push(r); return { runId: "r1" }; }, waitForRun: async () => ({ status: "pending" }) },
+      subagent: { run: async (r) => { seen.runs.push(r); return { runId: "r1" }; }, waitForRun: async () => seen.wait },
       agent: { session: { getSessionEntryAsync: async () => undefined } },
     },
   };
@@ -59,6 +59,17 @@ test("the service starts a run through the Gateway, saves its state and stops", 
   assert.equal(JSON.parse(await readFile(join(dir, "state", "test-events", "state.json"), "utf8")).items.a.status, "active");
   assert.equal(seen.failures.at(-1), "ok");
   assert.equal(seen.signal.aborted, true);
+});
+
+test("when the service stops it takes a last look at its runs, after the last pass", async () => {
+  const { service, ctx, seen, dir } = await gateway();
+  await service.start(ctx);
+  for (let i = 0; i < 50 && seen.runs.length === 0; i += 1) await delay(20);
+  seen.wait = { status: "ok" }; // the run ends, and the next pass is seconds away
+  await service.stop();
+  const { a } = JSON.parse(await readFile(join(dir, "state", "test-events", "state.json"), "utf8")).items;
+  assert.deepEqual([a.status, a.outcome], ["active", "ok"]);
+  await service.stop(); // a second stop has nothing to do
 });
 
 test("a setting that cannot be used keeps the service from polling, and says which", async () => {

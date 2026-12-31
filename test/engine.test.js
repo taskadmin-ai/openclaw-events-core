@@ -527,6 +527,39 @@ test("a run that a restart of the Gateway cut off is tried again at once", async
   assert.equal(h.started.length, 2, "the new run is not taken for an old one");
 });
 
+test("a run that ended well just before the restart is not started again", async () => {
+  // A restart waits for the run and follows within a moment of its end, sooner than the next
+  // pass. Afterwards OpenClaw answers for the run as for one that still works.
+  const h = host(file(DOORS));
+  h.tracker.things = [door(1)];
+  await h.tick();
+  h.end(); // no pass has seen this yet
+  await h.stop();
+  assert.equal(JSON.parse(h.saved).items["doors:1"].outcome, "ok", "saved, because nothing else survives the restart");
+  h.restart();
+  await h.tick(5000);
+  await h.tick();
+  assert.equal(h.started.length, 1);
+  assert.equal(h.engine.state.items["doors:1"].status, "done");
+  assert.deepEqual(h.paused(), []);
+});
+
+test("the last look leaves a run that still works to the restart, and takes no longer than a moment", async () => {
+  const h = host(file(DOORS), { maxInFlight: 20 });
+  h.tracker.things = Array.from({ length: 12 }, (_, i) => door(i + 1));
+  await h.tick();
+  assert.equal(h.started.length, 12);
+  await h.stop();
+  assert.equal(Object.values(h.engine.state.items).filter((i) => i.outcome !== undefined).length, 0, "none of them has ended");
+  // Asking takes half a second each, and the Gateway allows five seconds for the whole stop.
+  for (const id of Object.keys(h.runs)) h.runs[id] = "ok";
+  h.checkMs = 500;
+  const before = h.clock;
+  await h.stop();
+  assert.ok(h.clock - before <= 2500, `it took ${h.clock - before} ms`);
+  assert.ok(Object.values(h.engine.state.items).some((i) => i.outcome === "ok"));
+});
+
 test("a start that the stop cuts off is no failed start", async () => {
   let stop = false;
   const h = host(file(DOORS), {}, { stopping: () => stop });
